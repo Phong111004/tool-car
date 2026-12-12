@@ -1,0 +1,20 @@
+# KTRI Occlusion-Resistant BoT-SORT Tracker Configuration
+# track_buffer: 90 (~3.0s at 30fps) + with_reid: True preserves track IDs
+# and locked origin gates when vehicles pass behind large buses or trucks.
+
+tracker_type: botsort
+track_high_thresh: 0.35
+track_low_thresh: 0.10
+new_track_thresh: 0.35
+track_buffer: 90
+match_thresh: 0.78
+fuse_score: True
+
+# Camera motion compensation (disabled for fixed pole CCTV for speed & stability)
+gmc_method: none
+
+# ReID / proximity thresholds (uses native YOLO backbone features via model: auto)
+proximity_thresh: 0.5
+appearance_thresh: 0.25
+with_reid: True
+model: auto

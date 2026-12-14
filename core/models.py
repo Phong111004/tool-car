@@ -206,6 +206,7 @@ class ArrowPolyline:
     origin_gate: str = ""
     exit_gate: str = ""
     lane_position: str = "Any"
+    decision_zone: List[Tuple[float, float]] = field(default_factory=list)
 
     def scaled_points(self, target_width: int, target_height: int) -> np.ndarray:
         """Return polyline points scaled to target image dimensions as (N, 2) float32."""
@@ -214,6 +215,17 @@ class ArrowPolyline:
         sx = target_width / max(1, self.ref_width)
         sy = target_height / max(1, self.ref_height)
         pts = np.asarray(self.points, dtype=np.float32)
+        pts[:, 0] *= sx
+        pts[:, 1] *= sy
+        return pts
+
+    def scaled_decision_zone(self, target_width: int, target_height: int) -> np.ndarray:
+        """Return optional post-split Decision Zone (2-pt line or >=3-pt polygon) scaled to target dims."""
+        if not self.decision_zone:
+            return np.zeros((0, 2), dtype=np.float32)
+        sx = target_width / max(1, self.ref_width)
+        sy = target_height / max(1, self.ref_height)
+        pts = np.asarray(self.decision_zone, dtype=np.float32)
         pts[:, 0] *= sx
         pts[:, 1] *= sy
         return pts

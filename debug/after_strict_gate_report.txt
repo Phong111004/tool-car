@@ -1,0 +1,73 @@
+==============================================================================
+KTRI TRAFFIC COUNTER AI — DIRECTION & CLASSIFICATION EVALUATION REPORT
+==============================================================================
+Tong xe co gioi phat hien : 47 (Valid/Auto-Accept: 18 | Uncertain/Review: 29 [61.7%])
+Phan bo Valid theo huong  : H3:8, H12:10
+Phan bo Valid theo loai xe: F:14, S:1, R:2, E:1
+
+--- THONG KE UNCERTAIN (CHUA XD) THEO TUNG LY DO ---
+  -   12 ( 41.4% of uncertain) | Quỹ đạo mơ hồ giữa 2 hướng cùng cổng vào
+  -    4 ( 13.8% of uncertain) | Xuất hiện giữa ngã tư — không có cổng vào
+  -    3 ( 10.3% of uncertain) | Lệch góc quỹ đạo so với hướng OD
+  -    2 (  6.9% of uncertain) | Mất dấu giữa ngã tư
+  -    1 (  3.4% of uncertain) | Không khớp quỹ đạo cổng A (score=0.40)
+  -    1 (  3.4% of uncertain) | Không khớp quỹ đạo cổng C (score=5.46)
+  -    1 (  3.4% of uncertain) | Khoảng cách quỹ đạo vượt ngưỡng (340.0px > 187.2px)
+  -    1 (  3.4% of uncertain) | Lệch góc cosine nhóm chung cổng (0.85 < 0.85)
+  -    1 (  3.4% of uncertain) | Khoảng cách quỹ đạo vượt ngưỡng (196.0px > 187.2px)
+  -    1 (  3.4% of uncertain) | Không khớp quỹ đạo cổng C (score=5.45)
+  -    1 (  3.4% of uncertain) | Khoảng cách quỹ đạo vượt ngưỡng (357.5px > 187.2px)
+  -    1 (  3.4% of uncertain) | Xung đột giữa cổng ra OD và hướng quỹ đạo
+
+[CHE DO KHONG CO GROUND TRUTH]
+  Chua co du lieu ground truth thuc te.
+  Hay dien file mau: debug/ground_truth_sample.csv (cot: video,time_exit_s,direction_true,class_true)
+  Duoi day la danh sach cac su kien du doan (de tham khao khi gan nhan GT):
+  video,time_exit_s,group,dir_pred,class_pred,conf,reasons
+  hiv00000.mp4,1.20,valid,3,R,0.62,
+  hiv00000.mp4,1.53,valid,3,R,0.50,
+  hiv00000.mp4,3.20,valid,12,F,0.63,
+  hiv00000.mp4,3.47,valid,3,F,0.56,
+  hiv00000.mp4,4.87,valid,3,F,0.59,
+  hiv00000.mp4,6.20,unidentified,12,F,0.68,Mất dấu giữa ngã tư
+  hiv00000.mp4,6.47,unidentified,3,F,0.80,Không khớp quỹ đạo cổng A (score=0.40)
+  hiv00000.mp4,7.33,unidentified,7,F,0.78,Không khớp quỹ đạo cổng C (score=5.46)
+  hiv00000.mp4,8.20,valid,12,F,0.86,Quỹ đạo phân nhánh gần nhau trong cổng D (margin=0.033)
+  hiv00000.mp4,9.00,unidentified,11,F,0.74,Quỹ đạo mơ hồ giữa 2 hướng cùng cổng vào
+  hiv00000.mp4,9.13,valid,3,F,0.82,
+  hiv00000.mp4,9.53,unidentified,10,F,0.78,Lệch góc quỹ đạo so với hướng OD
+  hiv00000.mp4,10.40,valid,12,F,0.77,
+  hiv00000.mp4,10.60,valid,12,F,0.85,Quỹ đạo phân nhánh gần nhau trong cổng D (margin=0.028)
+  hiv00000.mp4,11.00,unidentified,11,F,0.85,Quỹ đạo mơ hồ giữa 2 hướng cùng cổng vào
+  hiv00000.mp4,11.47,unidentified,10,F,0.81,Lệch góc quỹ đạo so với hướng OD
+  hiv00000.mp4,12.53,valid,12,F,0.69,Quỹ đạo phân nhánh gần nhau trong cổng D (margin=0.030)
+  hiv00000.mp4,12.93,unidentified,11,F,0.85,Quỹ đạo mơ hồ giữa 2 hướng cùng cổng vào
+  hiv00000.mp4,14.87,unidentified,10,F,0.83,Lệch góc quỹ đạo so với hướng OD
+  hiv00000.mp4,15.00,unidentified,12,F,0.85,Quỹ đạo mơ hồ giữa 2 hướng cùng cổng vào
+  hiv00000.mp4,15.27,valid,12,F,0.83,Quỹ đạo phân nhánh gần nhau trong cổng D (margin=0.033)
+  hiv00000.mp4,16.00,valid,3,F,0.71,
+  hiv00000.mp4,16.33,valid,12,E,0.66,
+  hiv00000.mp4,16.80,unidentified,11,F,0.88,Quỹ đạo mơ hồ giữa 2 hướng cùng cổng vào
+  hiv00000.mp4,17.27,unidentified,11,F,0.65,Quỹ đạo mơ hồ giữa 2 hướng cùng cổng vào
+  hiv00000.mp4,17.40,valid,12,F,0.80,Quỹ đạo phân nhánh gần nhau trong cổng D (margin=0.034)
+  hiv00000.mp4,18.00,unidentified,12,F,0.61,Quỹ đạo mơ hồ giữa 2 hướng cùng cổng vào
+  hiv00000.mp4,18.07,unidentified,11,F,0.83,Quỹ đạo mơ hồ giữa 2 hướng cùng cổng vào
+  hiv00000.mp4,18.07,unidentified,1,F,0.79,Khoảng cách quỹ đạo vượt ngưỡng (340.0px > 187.2px)
+  hiv00000.mp4,19.27,unidentified,3,F,0.62,Lệch góc cosine nhóm chung cổng (0.85 < 0.85)
+  hiv00000.mp4,19.67,unidentified,11,F,0.65,Quỹ đạo mơ hồ giữa 2 hướng cùng cổng vào
+  hiv00000.mp4,20.47,unidentified,12,F,0.73,Khoảng cách quỹ đạo vượt ngưỡng (196.0px > 187.2px)
+  hiv00000.mp4,20.53,unidentified,6,F,0.75,Xuất hiện giữa ngã tư — không có cổng vào
+  hiv00000.mp4,22.00,unidentified,6,F,0.84,Xuất hiện giữa ngã tư — không có cổng vào
+  hiv00000.mp4,22.47,unidentified,11,F,0.85,Quỹ đạo mơ hồ giữa 2 hướng cùng cổng vào
+  hiv00000.mp4,22.80,unidentified,12,F,0.70,Mất dấu giữa ngã tư
+  hiv00000.mp4,23.27,valid,12,F,0.77,Quỹ đạo phân nhánh gần nhau trong cổng D (margin=0.027)
+  hiv00000.mp4,23.60,unidentified,11,F,0.84,Quỹ đạo mơ hồ giữa 2 hướng cùng cổng vào
+  hiv00000.mp4,23.60,unidentified,7,F,0.77,Không khớp quỹ đạo cổng C (score=5.45)
+  hiv00000.mp4,24.00,unidentified,12,F,0.75,Quỹ đạo mơ hồ giữa 2 hướng cùng cổng vào
+  hiv00000.mp4,26.60,unidentified,6,E,0.50,Xuất hiện giữa ngã tư — không có cổng vào
+  hiv00000.mp4,26.93,valid,3,F,0.88,
+  hiv00000.mp4,27.47,unidentified,12,W,0.60,Xuất hiện giữa ngã tư — không có cổng vào
+  hiv00000.mp4,29.13,valid,12,F,0.73,Quỹ đạo phân nhánh gần nhau trong cổng D (margin=0.032)
+  hiv00000.mp4,29.60,unidentified,1,F,0.52,Xung đột giữa cổng ra OD và hướng quỹ đạo
+  hiv00000.mp4,29.87,valid,3,S,0.51,
+  hiv00000.mp4,29.87,unidentified,1,F,0.58,Khoảng cách quỹ đạo vượt ngưỡng (357.5px > 187.2px)

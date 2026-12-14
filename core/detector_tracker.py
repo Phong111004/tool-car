@@ -45,6 +45,13 @@ from core.models import (
 )
 from core.ocr_clock import ClockOCRReader
 from core.session_manager import get_resource_path
+from core.strict_gate import (
+    StrictGateConfig,
+    evaluate_strict_gate,
+    flag_suspected_duplicate_events,
+    save_uncertain_debug_image,
+    summarize_uncertain_reasons,
+)
 
 # Standard COCO IDs to strictly ignore vs vehicle classes to track
 COCO_IGNORED_NAMES = frozenset({"person", "bicycle", "motorcycle", "motorbike"})
@@ -307,7 +314,9 @@ def build_default_gate_polygons(
         if origin_buckets[g]:
             o_ctr = np.mean(np.asarray(origin_buckets[g], dtype=np.float64), axis=0)
             for ep in exit_buckets[g]:
-                if float(np.linalg.norm(ep - o_ctr)) <= 0.06 * diag:
+                # Include exit endpoints co-located at the leg mouth (<= 0.06*diag),
+                # or right-edge exit arrowheads (e.g., Arrow 6 head into Gate C at x >= 0.72*w).
+                if float(np.linalg.norm(ep - o_ctr)) <= 0.06 * diag or (g == "C" and float(ep[0]) >= 0.72 * w):
                     buckets[g].append(ep)
         else:
             buckets[g].extend(exit_buckets[g])
@@ -2325,6 +2334,7 @@ class TrafficDetectorTracker:
         turbo_mode: bool = False,
         enable_roi_crop: bool = True,
         imgsz: Optional[int] = None,
+        strict_gate_config: Optional[StrictGateConfig] = None,
     ) -> None:
         self.model_path = model_path
         self.device = device
@@ -2342,12 +2352,14 @@ class TrafficDetectorTracker:
         self.turbo_mode = bool(turbo_mode)
         self.enable_roi_crop = bool(enable_roi_crop)
         self.cls_model_path = cls_model_path
+        self.strict_gate_config: StrictGateConfig = strict_gate_config or StrictGateConfig()
         self.tracker_config = _resolve_tracker_config()
         self._model = None
         self._resolved_device = "cpu"
         self._stage2_classifier: Optional[TwoStageVehicleClassifier] = None
         self.last_excluded_events: List[VehicleCountEvent] = []
         self.last_slot_stats: Dict[str, TimeSlotStats] = {}
+        self.last_uncertain_summary: str = ""
         self.last_avg_fps: float = 0.0
         self.last_was_cancelled: bool = False
         self.last_progress_pct: float = 0.0
@@ -3114,10 +3126,22 @@ class TrafficDetectorTracker:
                     max_gap_sec=2.5,
                     fps=fps,
                 )
-                if len(events) != prev_len:
+                prev_valid_cnt = sum(1 for e in events if e.routing_group == "valid")
+                # Strict Gate Spatio-Temporal Dedup (runs AFTER stitching, never flags parallel tracks)
+                events = flag_suspected_duplicate_events(
+                    events=events,
+                    config=self.strict_gate_config,
+                    fps=fps,
+                )
+                cur_valid_cnt = sum(1 for e in events if e.routing_group == "valid")
+                if len(events) != prev_len or cur_valid_cnt != prev_valid_cnt:
                     slot_stats.clear()
                     for ev_s in events + excluded_events:
                         _record_slot_event(ev_s)
+
+            _, _, self.last_uncertain_summary = summarize_uncertain_reasons(
+                events, warn_rate=self.strict_gate_config.uncertain_warn_rate
+            )
 
             was_cancelled = bool(is_cancelled_cb is not None and is_cancelled_cb())
             self.last_was_cancelled = was_cancelled
@@ -3348,8 +3372,35 @@ class TrafficDetectorTracker:
         )
         traj_matched = (not short_partial_track) and outcome.matched
 
+        # Strict Gate verification using bottom-center (cx, y2) points & FPS-independent seconds
+        if trk.frame_history:
+            sg_pts = [
+                (0.5 * (float(fh[1][0]) + float(fh[1][2])), float(fh[1][3]))
+                for fh in trk.frame_history
+            ]
+            sg_ts = [
+                (float(fh[3]) / 1000.0) if (len(fh) >= 4 and float(fh[3]) > 0.0) else (float(fh[0]) / 15.0)
+                for fh in trk.frame_history
+            ]
+        else:
+            sg_pts = list(trk.points)
+            sg_ts = [i / 15.0 for i in range(len(sg_pts))]
+
+        sg_dec = evaluate_strict_gate(
+            bottom_points=sg_pts,
+            timestamps_sec=sg_ts,
+            templates=arrows,
+            frame_w=frame_w,
+            frame_h=frame_h,
+            gate_polygons=gate_polygons,
+            od_origin_gate=outcome.origin_gate or locked_og,
+            od_exit_gate=outcome.exit_gate or locked_xg,
+            od_direction_id=best_dir if traj_matched else None,
+            config=self.strict_gate_config,
+        )
+
         reasons: List[str] = []
-        if not class_reliable or not traj_matched:
+        if not class_reliable or not traj_matched or not sg_dec.accepted:
             routing_group = "unidentified"
             if not class_reliable:
                 if vehicle_class not in VEHICLE_CLASSES:
@@ -3362,9 +3413,27 @@ class TrafficDetectorTracker:
                 reasons.append("Mất dấu giữa ngã tư")
             elif not traj_matched:
                 reasons.append(outcome.unmatched_reason or "Không khớp cổng ra")
-            needs_review = False  # Routed to Unidentified Manual Review Notes, NOT Excel sheet
+            elif not sg_dec.accepted:
+                reasons.extend(sg_dec.reasons)
+                if sg_dec.suggested_direction:
+                    best_dir = sg_dec.suggested_direction
+            needs_review = False  # Routed to Unidentified Manual Review Notes / Round-2, NOT Excel sheet
+            if self.strict_gate_config.debug_save_uncertain:
+                dbg_frame = trk.best_frame_bgr if trk.best_frame_bgr is not None else trk.fallback_frame_bgr
+                save_uncertain_debug_image(
+                    frame_bgr=dbg_frame,
+                    track_id=trk.track_id,
+                    frame_idx=trk.best_frame_idx or trk.last_seen_frame,
+                    bottom_points=sg_pts,
+                    templates=arrows,
+                    candidate_scores=sg_dec.candidate_scores,
+                    reasons=reasons,
+                    debug_dir=self.strict_gate_config.debug_dir,
+                )
         else:
             routing_group = "valid"
+            if sg_dec.direction_id:
+                best_dir = sg_dec.direction_id
             if avg_conf < self.suspect_conf_threshold:
                 reasons.append(
                     f"Độ tin cậy thấp ({avg_conf:.2f} < {self.suspect_conf_threshold:.2f})"

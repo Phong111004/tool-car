@@ -1,0 +1,12 @@
+﻿# File mẫu Ground Truth cho eval_direction.py (các dòng bắt đầu bằng '#' sẽ được bỏ qua)
+# Cách điền:
+#   - video: tên file video (VD: hiv00000.mp4)
+#   - time_exit_s: thời điểm (giây từ đầu video) xe rời giao lộ / hoàn tất hướng đi
+#   - direction_true: hướng đúng từ 1 đến 12
+#   - class_true: loại xe KTRI chuẩn (F, D, S, R, E, W)
+# Sau khi điền dữ liệu thật, bỏ dấu '#' ở các dòng dữ liệu và chạy:
+#   .\.venv\Scripts\python.exe tests/eval_direction.py --video-dir "<thu_muc_video>" --gt-csv debug/ground_truth.csv
+video,time_exit_s,direction_true,class_true
+# hiv00000.mp4,12.5,4,F
+# hiv00000.mp4,18.2,11,R
+# hiv00000.mp4,24.0,12,S

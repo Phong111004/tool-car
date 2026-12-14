@@ -96,6 +96,7 @@ class _ArrowCanvas(QWidget):
         self._swap_mode: bool = False
         self._redraw_mode: bool = False
         self._adding_new_arrow: bool = False
+        self._drawing_decision_zone: bool = False
         self._redraw_points: List[Tuple[float, float]] = []
 
         self._dragging_handle: Optional[int] = None
@@ -186,10 +187,37 @@ class _ArrowCanvas(QWidget):
                 return d
         return len(self._arrows) + 1
 
+    def start_draw_decision_zone(self) -> bool:
+        if not (0 <= self._selected_idx < len(self._arrows)):
+            return False
+        self._redraw_mode = True
+        self._adding_new_arrow = False
+        self._drawing_decision_zone = True
+        self._redraw_points = []
+        self.setFocus()
+        self.update()
+        return True
+
+    def clear_selected_decision_zone(self) -> bool:
+        if not (0 <= self._selected_idx < len(self._arrows)):
+            return False
+        arr = self._arrows[self._selected_idx]
+        if not arr.decision_zone:
+            return False
+        arr.decision_zone = []
+        self.update()
+        self.arrows_modified.emit()
+        return True
+
     def finish_redraw(self) -> None:
         if self._redraw_mode and len(self._redraw_points) >= 2:
-            resampled = resample_polyline(self._redraw_points, 24)
-            if self._adding_new_arrow:
+            if self._drawing_decision_zone and 0 <= self._selected_idx < len(self._arrows):
+                arr = self._arrows[self._selected_idx]
+                arr.decision_zone = [(float(x), float(y)) for x, y in self._redraw_points]
+                arr.manual_verified = True
+                self.arrows_modified.emit()
+            elif self._adding_new_arrow:
+                resampled = resample_polyline(self._redraw_points, 24)
                 new_id = self._next_available_id()
                 new_arrow = ArrowPolyline(
                     direction_id=new_id,
@@ -205,6 +233,7 @@ class _ArrowCanvas(QWidget):
                 self.selection_changed.emit(self._selected_idx)
                 self.arrows_modified.emit()
             elif 0 <= self._selected_idx < len(self._arrows):
+                resampled = resample_polyline(self._redraw_points, 24)
                 arr = self._arrows[self._selected_idx]
                 arr.points = resampled
                 arr.label_pos = resampled[-1]
@@ -213,12 +242,14 @@ class _ArrowCanvas(QWidget):
 
         self._redraw_mode = False
         self._adding_new_arrow = False
+        self._drawing_decision_zone = False
         self._redraw_points = []
         self.update()
 
     def cancel_redraw(self) -> None:
         self._redraw_mode = False
         self._adding_new_arrow = False
+        self._drawing_decision_zone = False
         self._redraw_points = []
         self.update()
 
@@ -364,6 +395,30 @@ class _ArrowCanvas(QWidget):
                 painter.drawRoundedRect(b_rect, 6.0, 6.0)
                 painter.setPen(QColor("#F8FAFC"))
                 painter.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, lbl_txt)
+
+        # Draw saved Decision Zones (post-split lines/polygons) for calibrated arrows
+        for idx, arrow in enumerate(self._arrows):
+            dz = getattr(arrow, "decision_zone", None)
+            if not dz or len(dz) < 2:
+                continue
+            dz_pts = [self._img_to_canvas(px, py) for px, py in dz]
+            dz_col = QColor("#10B981") if idx == self._selected_idx else QColor("#06B6D4")
+            dz_path = QPainterPath(dz_pts[0])
+            for dp in dz_pts[1:]:
+                dz_path.lineTo(dp)
+            if len(dz_pts) >= 3:
+                dz_path.closeSubpath()
+                fill_dz = QColor(dz_col)
+                fill_dz.setAlpha(65 if idx == self._selected_idx else 32)
+                painter.setBrush(fill_dz)
+            else:
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(dz_col, 2.8 if idx == self._selected_idx else 1.8, Qt.PenStyle.DashDotLine))
+            painter.drawPath(dz_path)
+            dz_tag = f"DZ{arrow.direction_id}"
+            painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            painter.setPen(dz_col)
+            painter.drawText(dz_pts[0] + QPointF(4, -4), dz_tag)
 
         # Draw each arrow polyline
         for idx, arrow in enumerate(self._arrows):
@@ -851,6 +906,20 @@ class ArrowEditorWidget(QWidget):
         self.btn_add.clicked.connect(self._toggle_add_new)
         tools_row.addWidget(self.btn_add)
 
+        self.btn_draw_dz = QPushButton("Vẽ Decision Zone")
+        self.btn_draw_dz.setCheckable(True)
+        self.btn_draw_dz.setToolTip(
+            "Vẽ vạch (2 điểm) hoặc vùng (3+ điểm) Decision Zone SAU điểm tách của mũi tên đang chọn"
+        )
+        self.btn_draw_dz.setStyleSheet("background-color: #0F766E; color: #FFFFFF;")
+        self.btn_draw_dz.clicked.connect(self._toggle_draw_decision_zone)
+        tools_row.addWidget(self.btn_draw_dz)
+
+        self.btn_clear_dz = QPushButton("Xóa DZ")
+        self.btn_clear_dz.setToolTip("Xóa Decision Zone của mũi tên đang chọn (dùng fallback tự động)")
+        self.btn_clear_dz.clicked.connect(self._clear_selected_decision_zone)
+        tools_row.addWidget(self.btn_clear_dz)
+
         self.btn_delete = QPushButton("Xóa mũi tên")
         self.btn_delete.setStyleSheet("background-color: #991B1B; color: #FFFFFF;")
         self.btn_delete.setToolTip("Xóa mũi tên đang chọn (phím tắt: Delete)")
@@ -1053,6 +1122,26 @@ class ArrowEditorWidget(QWidget):
             self.canvas.finish_redraw()
             self.btn_add.setText("+ Thêm mũi tên")
 
+    def _toggle_draw_decision_zone(self, checked: bool) -> None:
+        if checked:
+            for b, txt in ((self.btn_redraw, "Vẽ lại mũi tên"), (self.btn_add, "+ Thêm mũi tên")):
+                if b.isChecked():
+                    b.blockSignals(True)
+                    b.setChecked(False)
+                    b.setText(txt)
+                    b.blockSignals(False)
+            started = self.canvas.start_draw_decision_zone()
+            if not started:
+                self.btn_draw_dz.setChecked(False)
+            else:
+                self.btn_draw_dz.setText("Đang vẽ DZ (Click phải để chốt)")
+        else:
+            self.canvas.finish_redraw()
+            self.btn_draw_dz.setText("Vẽ Decision Zone")
+
+    def _clear_selected_decision_zone(self) -> None:
+        self.canvas.clear_selected_decision_zone()
+
     def _on_arrows_modified(self) -> None:
         if self.btn_redraw.isChecked():
             self.btn_redraw.blockSignals(True)
@@ -1064,6 +1153,11 @@ class ArrowEditorWidget(QWidget):
             self.btn_add.setChecked(False)
             self.btn_add.setText("+ Thêm mũi tên")
             self.btn_add.blockSignals(False)
+        if hasattr(self, "btn_draw_dz") and self.btn_draw_dz.isChecked():
+            self.btn_draw_dz.blockSignals(True)
+            self.btn_draw_dz.setChecked(False)
+            self.btn_draw_dz.setText("Vẽ Decision Zone")
+            self.btn_draw_dz.blockSignals(False)
         self._on_canvas_selection(self.canvas.selected_index())
         if self._arrows:
             infer_arrow_od_metadata(self._arrows, overwrite=False)

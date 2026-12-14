@@ -449,6 +449,7 @@ class SessionManager:
             "origin_gate": str(a.origin_gate or ""),
             "exit_gate": str(a.exit_gate or ""),
             "lane_position": str(a.lane_position or "Any"),
+            "decision_zone": [[float(x), float(y)] for x, y in (a.decision_zone or [])],
         }
 
     @staticmethod
@@ -465,6 +466,11 @@ class SessionManager:
             origin_gate=str(d.get("origin_gate", "")),
             exit_gate=str(d.get("exit_gate", "")),
             lane_position=str(d.get("lane_position", "Any")),
+            decision_zone=[
+                (float(p[0]), float(p[1]))
+                for p in (d.get("decision_zone") or [])
+                if isinstance(p, (list, tuple)) and len(p) >= 2
+            ],
         )
 
     @staticmethod

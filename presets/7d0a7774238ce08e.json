@@ -111,7 +111,17 @@
       "manual_verified": true,
       "origin_gate": "A",
       "exit_gate": "D",
-      "lane_position": "Any"
+      "lane_position": "Any",
+      "decision_zone": [
+        [
+          433.0,
+          270.7
+        ],
+        [
+          433.0,
+          306.7
+        ]
+      ]
     },
     {
       "direction_id": 2,
@@ -223,7 +233,17 @@
       "manual_verified": true,
       "origin_gate": "A",
       "exit_gate": "C",
-      "lane_position": "Any"
+      "lane_position": "Any",
+      "decision_zone": [
+        [
+          413.9,
+          300.6
+        ],
+        [
+          409.0,
+          336.3
+        ]
+      ]
     },
     {
       "direction_id": 3,
@@ -335,7 +355,8 @@
       "manual_verified": true,
       "origin_gate": "A",
       "exit_gate": "B",
-      "lane_position": "Any"
+      "lane_position": "Any",
+      "decision_zone": []
     },
     {
       "direction_id": 4,
@@ -447,7 +468,17 @@
       "manual_verified": true,
       "origin_gate": "B",
       "exit_gate": "A",
-      "lane_position": "Any"
+      "lane_position": "Any",
+      "decision_zone": [
+        [
+          509.3,
+          405.6
+        ],
+        [
+          488.1,
+          376.4
+        ]
+      ]
     },
     {
       "direction_id": 5,
@@ -477,7 +508,7 @@
           470.47826086956525
         ],
         [
-          416.695652173913,
+          416.69565217391306,
           467.17391304347825
         ],
         [
@@ -497,7 +528,7 @@
           453.95652173913044
         ],
         [
-          465.6086956521739,
+          465.60869565217394,
           450.6521739130435
         ],
         [
@@ -552,14 +583,24 @@
       "ref_width": 1344,
       "ref_height": 756,
       "label_pos": [
-        603.5,
-        402.0
+        475.3913043478261,
+        447.3478260869565
       ],
       "ocr_confidence": 0.9999986886982448,
       "manual_verified": true,
       "origin_gate": "B",
       "exit_gate": "D",
-      "lane_position": "Any"
+      "lane_position": "Any",
+      "decision_zone": [
+        [
+          550.1,
+          439.8
+        ],
+        [
+          539.9,
+          405.2
+        ]
+      ]
     },
     {
       "direction_id": 6,
@@ -671,7 +712,8 @@
       "manual_verified": false,
       "origin_gate": "B",
       "exit_gate": "C",
-      "lane_position": "Any"
+      "lane_position": "Any",
+      "decision_zone": []
     },
     {
       "direction_id": 8,
@@ -783,7 +825,17 @@
       "manual_verified": true,
       "origin_gate": "C",
       "exit_gate": "A",
-      "lane_position": "Any"
+      "lane_position": "Any",
+      "decision_zone": [
+        [
+          1134.0,
+          316.3
+        ],
+        [
+          1128.9,
+          351.9
+        ]
+      ]
     },
     {
       "direction_id": 9,
@@ -895,7 +947,17 @@
       "manual_verified": true,
       "origin_gate": "C",
       "exit_gate": "D",
-      "lane_position": "Any"
+      "lane_position": "Any",
+      "decision_zone": [
+        [
+          1194.9,
+          290.7
+        ],
+        [
+          1185.1,
+          325.3
+        ]
+      ]
     },
     {
       "direction_id": 12,
@@ -1007,7 +1069,17 @@
       "manual_verified": true,
       "origin_gate": "D",
       "exit_gate": "A",
-      "lane_position": "Any"
+      "lane_position": "Any",
+      "decision_zone": [
+        [
+          765.4,
+          264.5
+        ],
+        [
+          765.4,
+          300.5
+        ]
+      ]
     },
     {
       "direction_id": 11,
@@ -1119,7 +1191,17 @@
       "manual_verified": true,
       "origin_gate": "D",
       "exit_gate": "B",
-      "lane_position": "Any"
+      "lane_position": "Any",
+      "decision_zone": [
+        [
+          855.0,
+          318.9
+        ],
+        [
+          844.8,
+          284.4
+        ]
+      ]
     },
     {
       "direction_id": 10,
@@ -1231,7 +1313,17 @@
       "manual_verified": true,
       "origin_gate": "D",
       "exit_gate": "C",
-      "lane_position": "Any"
+      "lane_position": "Any",
+      "decision_zone": [
+        [
+          872.0,
+          332.5
+        ],
+        [
+          908.0,
+          332.5
+        ]
+      ]
     },
     {
       "direction_id": 7,
@@ -1343,7 +1435,17 @@
       "manual_verified": true,
       "origin_gate": "C",
       "exit_gate": "B",
-      "lane_position": "Any"
+      "lane_position": "Any",
+      "decision_zone": [
+        [
+          1114.2,
+          381.9
+        ],
+        [
+          1106.7,
+          346.7
+        ]
+      ]
     }
   ]
 }

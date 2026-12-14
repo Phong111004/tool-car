@@ -2858,8 +2858,24 @@ def test_reset_session_data_per_slot_and_all_with_hud_sync(
     assert win_reload1.lbl_counts_live.text() == "Hợp lệ: 2 | Chưa XĐ: 1 | Loại trừ (X): 4"
     win_reload1.close()
 
-    # 3. Reset ALL session data
-    win.reset_all_session_data()
+    # Verify :disabled styling & empty-bucket deletion
+    assert ":disabled" in win.btn_reset_data.styleSheet()
+    assert ":disabled" in win.btn_start.styleSheet()
+    assert ":disabled" in win.btn_export.styleSheet()
+
+    ev_empty_b = VehicleCountEvent(
+        299, 0, "?", 0.35, 0.0, datetime(2024, 4, 26, 7, 25, 0), "", 400,
+        (100, 100, 160, 150), [(130.0, 150.0)], routing_group="unidentified", video_path=vid,
+    )
+    win._events.append(ev_empty_b)
+    win.refresh_all_views()
+    removed_empty = win.reset_empty_bucket_data()
+    assert removed_empty == 1
+    assert [e.track_id for e in win._events] == [201, 202, 203]
+
+    # 3. Reset ALL session data (must create timestamped .bak backup before clearing)
+    bak_path = win.reset_all_session_data()
+    assert bak_path is not None and Path(bak_path).is_file() and bak_path.endswith(".bak")
     assert win._events == []
     assert win.unidentified_items == []
     assert win._slot_stats == {}

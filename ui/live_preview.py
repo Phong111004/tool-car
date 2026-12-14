@@ -22,6 +22,7 @@ from core.detector_tracker import PreviewBoxOverlay
 from core.models import ArrowPolyline
 
 COLOR_VALID_Q = QColor("#22C55E")
+COLOR_COUNTED_Q = QColor("#94A3B8")  # Light blue-gray for already-counted vehicles still in frame
 COLOR_EXCLUDED_Q = QColor("#EF4444")
 COLOR_UNIDENTIFIED_Q = QColor("#F59E0B")
 COLOR_ARROW_Q = QColor(0, 235, 255, 110)  # Subtle semi-transparent cyan-yellow overlay
@@ -159,6 +160,8 @@ class LiveVideoOverlayWidget(QWidget):
 
             if box.group == "valid":
                 col = COLOR_VALID_Q
+            elif box.group == "counted":
+                col = COLOR_COUNTED_Q
             elif box.group == "excluded":
                 col = COLOR_EXCLUDED_Q
             else:

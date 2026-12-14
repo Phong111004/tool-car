@@ -11,7 +11,9 @@ Orchestrates:
 
 from __future__ import annotations
 
+from datetime import datetime
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -620,7 +622,8 @@ class KtriMainWindow(QMainWindow):
         self.btn_validate = QPushButton("1. Kiểm tra Khớp Cảnh & Trích xuất 12 Mũi tên")
         self.btn_validate.setMinimumHeight(36)
         self.btn_validate.setStyleSheet(
-            "background-color: #0284C7; color: white; font-weight: bold; border-radius: 4px;"
+            "QPushButton { background-color: #0284C7; color: white; font-weight: bold; border-radius: 4px; }"
+            "QPushButton:disabled { background-color: #374151; color: #9CA3AF; }"
         )
         self.btn_validate.clicked.connect(self.run_scene_validation)
         act_layout.addWidget(self.btn_validate)
@@ -629,7 +632,8 @@ class KtriMainWindow(QMainWindow):
         self.btn_start = QPushButton("2. Bắt đầu Đếm Xe AI")
         self.btn_start.setMinimumHeight(38)
         self.btn_start.setStyleSheet(
-            "background-color: #16A34A; color: white; font-weight: bold; border-radius: 4px;"
+            "QPushButton { background-color: #16A34A; color: white; font-weight: bold; border-radius: 4px; }"
+            "QPushButton:disabled { background-color: #374151; color: #9CA3AF; }"
         )
         self.btn_start.clicked.connect(self.start_processing)
 
@@ -637,7 +641,8 @@ class KtriMainWindow(QMainWindow):
         self.btn_stop.setMinimumHeight(38)
         self.btn_stop.setFixedWidth(74)
         self.btn_stop.setStyleSheet(
-            "background-color: #B91C1C; color: white; font-weight: bold; border-radius: 4px;"
+            "QPushButton { background-color: #B91C1C; color: white; font-weight: bold; border-radius: 4px; }"
+            "QPushButton:disabled { background-color: #374151; color: #9CA3AF; }"
         )
         self.btn_stop.clicked.connect(self.stop_processing)
         run_row.addWidget(self.btn_start, 1)
@@ -647,7 +652,8 @@ class KtriMainWindow(QMainWindow):
         self.btn_review = QPushButton("3. Duyệt Xe Nghi ngờ (0)")
         self.btn_review.setMinimumHeight(36)
         self.btn_review.setStyleSheet(
-            "background-color: #D97706; color: white; font-weight: bold; border-radius: 4px;"
+            "QPushButton { background-color: #D97706; color: white; font-weight: bold; border-radius: 4px; }"
+            "QPushButton:disabled { background-color: #374151; color: #9CA3AF; }"
         )
         self.btn_review.clicked.connect(self.open_review_dialog)
         act_layout.addWidget(self.btn_review)
@@ -655,7 +661,8 @@ class KtriMainWindow(QMainWindow):
         self.btn_export = QPushButton("4. Xuất Kết quả ra File .xls (COM)")
         self.btn_export.setMinimumHeight(38)
         self.btn_export.setStyleSheet(
-            "background-color: #7C3AED; color: white; font-weight: bold; border-radius: 4px;"
+            "QPushButton { background-color: #7C3AED; color: white; font-weight: bold; border-radius: 4px; }"
+            "QPushButton:disabled { background-color: #374151; color: #9CA3AF; }"
         )
         self.btn_export.clicked.connect(self.export_to_excel)
         act_layout.addWidget(self.btn_export)
@@ -706,6 +713,7 @@ class KtriMainWindow(QMainWindow):
         legend_lbl = QLabel(
             "Chú thích khung hình:  "
             "<span style='color:#22C55E;font-weight:bold;'>[Xanh lá] Hợp lệ (&lt;loại&gt;,&lt;hướng&gt; -> Xuất .xls)</span>   |   "
+            "<span style='color:#94A3B8;font-weight:bold;'>[Xám xanh] Đã đếm (✓&lt;loại&gt;,&lt;hướng&gt;)</span>   |   "
             "<span style='color:#F59E0B;font-weight:bold;'>[Vàng cam] Chưa xác định (?,&lt;hướng&gt; / &lt;loại&gt;,? -> Ghi chú)</span>   |   "
             "<span style='color:#EF4444;font-weight:bold;'>[Đỏ X] Ngoài biểu mẫu (Xe máy/Xe đạp/Người -> Không xuất)</span>"
         )
@@ -734,11 +742,14 @@ class KtriMainWindow(QMainWindow):
         self.btn_reset_data = QPushButton("Reset dữ liệu ▾")
         self.btn_reset_data.setToolTip("Xóa dữ liệu đếm & checkpoint theo từng khung giờ hoặc toàn bộ phiên")
         self.btn_reset_data.setStyleSheet(
-            "background-color: #7F1D1D; color: #FEE2E2; font-weight: bold; padding: 3px 10px; border-radius: 4px;"
+            "QPushButton { background-color: #7F1D1D; color: #FEE2E2; font-weight: bold; padding: 3px 10px; border-radius: 4px; }"
+            "QPushButton:disabled { background-color: #374151; color: #9CA3AF; }"
         )
         self.reset_data_menu = QMenu(self.btn_reset_data)
         self.act_reset_slot = self.reset_data_menu.addAction("Reset theo khung giờ...")
         self.act_reset_slot.triggered.connect(self._prompt_reset_single_slot)
+        self.act_reset_empty_bucket = self.reset_data_menu.addAction("Xóa dữ liệu không có khung giờ")
+        self.act_reset_empty_bucket.triggered.connect(self._prompt_reset_empty_bucket_data)
         self.act_reset_all = self.reset_data_menu.addAction("Reset tất cả (All)")
         self.act_reset_all.triggered.connect(self._prompt_reset_all_data)
         self.btn_reset_data.setMenu(self.reset_data_menu)
@@ -773,7 +784,8 @@ class KtriMainWindow(QMainWindow):
         unid_hdr.addStretch(1)
         self.btn_quick_review_unid = QPushButton("Duyệt nhanh & Gộp Sheet (1s)")
         self.btn_quick_review_unid.setStyleSheet(
-            "background-color: #D97706; color: white; font-weight: bold; padding: 3px 8px;"
+            "QPushButton { background-color: #D97706; color: white; font-weight: bold; padding: 3px 8px; border-radius: 4px; }"
+            "QPushButton:disabled { background-color: #374151; color: #9CA3AF; }"
         )
         self.btn_quick_review_unid.clicked.connect(lambda: self.open_review_dialog())
         unid_hdr.addWidget(self.btn_quick_review_unid)
@@ -985,6 +997,31 @@ class KtriMainWindow(QMainWindow):
             w is not None and w.isRunning()
             for w in (self._scene_worker, self._arrow_worker, self._proc_worker, self._export_worker)
         )
+
+    def _describe_busy_task(self) -> str:
+        """Return a human-readable Vietnamese label of the currently running background task."""
+        running: List[str] = []
+        if self._proc_worker is not None and self._proc_worker.isRunning():
+            running.append("xử lý video AI")
+        if self._scene_worker is not None and self._scene_worker.isRunning():
+            running.append("quét kiểm tra khớp cảnh")
+        if self._arrow_worker is not None and self._arrow_worker.isRunning():
+            running.append("trích xuất 12 mũi tên")
+        if self._export_worker is not None and self._export_worker.isRunning():
+            running.append("xuất file Excel (.xls)")
+        return ", ".join(running) if running else "một tác vụ nền"
+
+    def _warn_if_busy(self, action_desc: str = "thao tác này") -> bool:
+        if not self._is_busy():
+            return False
+        task_name = self._describe_busy_task()
+        QMessageBox.information(
+            self,
+            "Hệ thống đang bận",
+            f"Không thể thực hiện {action_desc} lúc này vì hệ thống đang chạy tác vụ: {task_name}.\n"
+            f"Vui lòng chờ tác vụ hoàn tất hoặc bấm 'Dừng' trước.",
+        )
+        return True
 
     def _is_scene_currently_valid(self) -> bool:
         vid = os.path.abspath(self.edit_video.text().strip()) if self.edit_video.text().strip() else ""
@@ -1878,7 +1915,7 @@ class KtriMainWindow(QMainWindow):
         self._refresh_button_states()
 
     def _prompt_reset_single_slot(self) -> None:
-        if self._is_busy():
+        if self._warn_if_busy("Reset theo khung giờ"):
             return
         slots = sorted(
             {k for k in self._slot_stats.keys() if k}
@@ -1932,8 +1969,62 @@ class KtriMainWindow(QMainWindow):
         self.refresh_all_views()
         self._log(f"[RESET] Đã xóa dữ liệu khung giờ {slot_key} và cập nhật file lưu phiên.")
 
+    def _prompt_reset_empty_bucket_data(self) -> None:
+        if self._warn_if_busy("Xóa dữ liệu không có khung giờ"):
+            return
+        empty_evs = [e for e in self._events if not str(e.bucket_label or "").strip()]
+        has_empty_stat = any(not str(k or "").strip() for k in self._slot_stats.keys())
+        if not empty_evs and not has_empty_stat:
+            QMessageBox.information(
+                self,
+                "Không có dữ liệu trống khung giờ",
+                "Hiện không có sự kiện hoặc thống kê nào bị trống khung giờ (bucket_label rỗng).",
+            )
+            return
+        reply = QMessageBox.question(
+            self,
+            "Xác nhận xóa dữ liệu không có khung giờ",
+            (
+                f"Bạn có chắc chắn muốn XÓA {len(empty_evs)} bản ghi không có khung giờ (bucket_label rỗng)?\n"
+                f"Thao tác này sẽ cập nhật lại file lưu phiên (checkpoint)."
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self.reset_empty_bucket_data()
+
+    def reset_empty_bucket_data(self) -> int:
+        """Delete all events and slot stats whose `bucket_label` is empty/whitespace and persist."""
+        before = len(self._events)
+        self._events = [e for e in self._events if str(e.bucket_label or "").strip()]
+        removed = before - len(self._events)
+        for k in [k for k in self._slot_stats.keys() if not str(k or "").strip()]:
+            self._slot_stats.pop(k, None)
+        self._observed_buckets = {b for b in self._observed_buckets if str(b or "").strip()}
+        self.unidentified_items = [
+            e for e in self._events if e.routing_group == "unidentified" and not e.deleted
+        ]
+        self.save_session()
+        self.refresh_all_views()
+        self._log(f"[RESET] Đã xóa {removed} bản ghi không có khung giờ và cập nhật file lưu phiên.")
+        return removed
+
+    def _backup_checkpoint_before_reset(self) -> Optional[str]:
+        """Copy the current checkpoint file to a timestamped `.bak` file before Reset All."""
+        src = self._session_mgr.session_path
+        if not src.is_file():
+            return None
+        ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+        bak_path = src.with_name(f"{src.stem}_{ts_tag}.bak")
+        try:
+            shutil.copy2(src, bak_path)
+            return str(bak_path)
+        except OSError:
+            return None
+
     def _prompt_reset_all_data(self) -> None:
-        if self._is_busy():
+        if self._warn_if_busy("Reset tất cả (All)"):
             return
         reply = QMessageBox.question(
             self,
@@ -1944,7 +2035,7 @@ class KtriMainWindow(QMainWindow):
                 "  - Toàn bộ xe Hợp lệ, Bảng Tổng hợp 12 Hướng x 6 Loại\n"
                 "  - Toàn bộ danh sách Xe Chưa XĐ / Chờ duyệt\n"
                 "  - Toàn bộ bộ đếm Loại trừ (X) của mọi khung giờ\n"
-                "  - Ghi rỗng dữ liệu đếm trong file lưu phiên (checkpoint)."
+                "  - Tự động sao lưu checkpoint cũ sang file .bak kèm thời gian trước khi ghi rỗng."
             ),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -1952,8 +2043,9 @@ class KtriMainWindow(QMainWindow):
         if reply == QMessageBox.StandardButton.Yes:
             self.reset_all_session_data()
 
-    def reset_all_session_data(self) -> None:
-        """Clear all session counts, review queues, slot stats, and persist empty checkpoint counts."""
+    def reset_all_session_data(self) -> Optional[str]:
+        """Backup checkpoint to a timestamped `.bak`, clear all session counts, and persist empty state."""
+        bak_path = self._backup_checkpoint_before_reset()
         self._events.clear()
         self.unidentified_items.clear()
         self._slot_stats.clear()
@@ -1965,7 +2057,10 @@ class KtriMainWindow(QMainWindow):
         self.lbl_bucket.setText("Khung 15p: --:--~--:--")
         self.save_session()
         self.refresh_all_views(reset_unid_filter=True)
+        if bak_path:
+            self._log(f"[RESET] Đã sao lưu checkpoint cũ tới: {bak_path}")
         self._log("[RESET] Đã xóa sạch toàn bộ dữ liệu đếm & cập nhật file lưu phiên.")
+        return bak_path
 
     def open_review_dialog(
         self,

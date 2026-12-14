@@ -348,8 +348,8 @@ def build_default_gate_polygons(
                 pad_l, pad_r, pad_t, pad_b = outer_pad_x, inner_pad_x, inner_pad_y, outer_pad_y
             elif g == "C":  # Phải: outward right, tight left
                 pad_l, pad_r, pad_t, pad_b = inner_pad_x, outer_pad_x, inner_pad_y, inner_pad_y
-            else:  # D (Trên-Giữa): outward top, tight bottom & sides
-                pad_l, pad_r, pad_t, pad_b = inner_pad_x, inner_pad_x, outer_pad_y, inner_pad_y
+            else:  # D (Trên-Giữa): cover all 3 incoming lanes (10,11,12) rightward without touching C
+                pad_l, pad_r, pad_t, pad_b = 0.018 * w, 0.055 * w, 0.035 * h, 0.018 * h
             x1 = max(4.0, min_x - pad_l)
             y1 = max(4.0, min_y - pad_t)
             x2 = min(w - 4.0, max_x + pad_r)
@@ -2490,6 +2490,8 @@ class TrafficDetectorTracker:
 
             active_tracks: Dict[int, _ActiveTrack] = {}
             counted_track_ids: set[int] = set()
+            counted_labels: Dict[int, Tuple[str, int]] = {}
+            counted_last_seen: Dict[int, int] = {}
             excluded_track_ids: set[int] = set()
             events: List[VehicleCountEvent] = []
             excluded_events: List[VehicleCountEvent] = []
@@ -2712,6 +2714,19 @@ class TrafficDetectorTracker:
                                 continue
 
                             if tid in counted_track_ids:
+                                if tid in counted_labels:
+                                    counted_last_seen[tid] = frame_idx
+                                    if annotated_frame is not None:
+                                        c_cls, c_dir = counted_labels[tid]
+                                        dir_txt = str(c_dir) if c_dir > 0 else "?"
+                                        preview_boxes.append(
+                                            PreviewBoxOverlay(
+                                                bbox=(bx1, by1, bx2, by2),
+                                                group="counted",
+                                                label=f"✓{c_cls.lower()},{dir_txt}",
+                                                wheel_pt=bbox_bottom_center((x1, y1, x2, y2)),
+                                            )
+                                        )
                                 continue
 
                             crop_bgr = frame[by1:by2, bx1:bx2]
@@ -2987,6 +3002,10 @@ class TrafficDetectorTracker:
                                 )
                                 if ev is not None:
                                     counted_track_ids.add(tid)
+                                    ev_cls = ev.vehicle_class if ev.routing_group == "valid" else (ev.suggested_class or "?")
+                                    ev_dir = int(ev.direction_id) if ev.routing_group == "valid" else int(ev.suggested_direction or 0)
+                                    counted_labels[tid] = (ev_cls, ev_dir)
+                                    counted_last_seen[tid] = frame_idx
                                     if (
                                         _is_within_target_window(ev, trk.last_seen_frame)
                                         and not is_duplicate_exit_event(ev, events)
@@ -3026,6 +3045,10 @@ class TrafficDetectorTracker:
                         )
                         if ev is not None:
                             counted_track_ids.add(tid)
+                            ev_cls = ev.vehicle_class if ev.routing_group == "valid" else (ev.suggested_class or "?")
+                            ev_dir = int(ev.direction_id) if ev.routing_group == "valid" else int(ev.suggested_direction or 0)
+                            counted_labels[tid] = (ev_cls, ev_dir)
+                            counted_last_seen[tid] = frame_idx
                             if (
                                 _is_within_target_window(ev, trk.last_seen_frame)
                                 and not is_duplicate_exit_event(ev, events)
@@ -3036,6 +3059,16 @@ class TrafficDetectorTracker:
                                     unid_added_this_frame = True
                                 if trk.best_timestamp is None and clock.filter.last_valid_ts is None:
                                     pending_clock_events.append((ev, trk.last_seen_sec))
+
+                    # Expire counted preview labels once detector stops returning tid for lost_patience_frames
+                    stale_counted = [
+                        c_tid
+                        for c_tid, last_f in counted_last_seen.items()
+                        if (frame_idx - last_f) >= self.lost_patience_frames
+                    ]
+                    for c_tid in stale_counted:
+                        counted_last_seen.pop(c_tid, None)
+                        counted_labels.pop(c_tid, None)
 
                     if emit_preview or (progress_cb is not None and unid_added_this_frame):
                         if eff_end is not None:

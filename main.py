@@ -52,7 +52,12 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.arrow_extractor import ArrowExtractor, load_arrow_preset, save_arrow_preset
+from core.arrow_extractor import (
+    ArrowExtractor,
+    load_arrow_preset,
+    load_arrow_preset_with_gates,
+    save_arrow_preset,
+)
 from core.classifier import TwoStageVehicleClassifier, export_dataset_crops
 from core.dataset_collector import DatasetCollector
 from core.detector_tracker import (
@@ -209,6 +214,8 @@ class ProcessingWorker(QThread):
         end_frame: Optional[int] = None,
         target_start_hms: Optional[Tuple[int, int, int]] = None,
         target_end_hms: Optional[Tuple[int, int, int]] = None,
+        custom_gate_polygons: Optional[Dict[str, List[Tuple[float, float]]]] = None,
+        custom_gate_ref_size: Optional[Tuple[int, int]] = None,
     ) -> None:
         super().__init__()
         self.video_path = video_path
@@ -224,6 +231,8 @@ class ProcessingWorker(QThread):
         self.end_frame = end_frame
         self.target_start_hms = target_start_hms
         self.target_end_hms = target_end_hms
+        self.custom_gate_polygons = custom_gate_polygons
+        self.custom_gate_ref_size = custom_gate_ref_size
         self._tracker: Optional[TrafficDetectorTracker] = None
         self._cancelled = False
         self._preview_lock = threading.Lock()
@@ -288,6 +297,8 @@ class ProcessingWorker(QThread):
                 end_frame=self.end_frame,
                 target_start_hms=self.target_start_hms,
                 target_end_hms=self.target_end_hms,
+                custom_gate_polygons=self.custom_gate_polygons,
+                custom_gate_ref_size=self.custom_gate_ref_size,
             )
             self.finished_processing.emit(
                 events,
@@ -686,6 +697,7 @@ class KtriMainWindow(QMainWindow):
         # Tab 1: Scene Validation & Interactive Arrow Editor
         self.arrow_editor = ArrowEditorWidget()
         self.arrow_editor.arrows_changed.connect(self._on_arrows_edited)
+        self.arrow_editor.zones_changed.connect(self._save_session)
         self.tabs.addTab(self.arrow_editor, "Khớp Cảnh & 12 Mũi tên")
 
         # Tab 2: Live Video Processing, 3-Tier Overlay, Per-Slot Counters & Unidentified Notes
@@ -1123,17 +1135,40 @@ class KtriMainWindow(QMainWindow):
             f"Min Inliers={result.min_inliers}, Min Ratio={result.min_inlier_ratio:.1%}."
         )
 
-        # Auto-load saved calibration preset if this reference image was calibrated previously
-        presets_dir = str(get_presets_dir())
-        cached_arrows = load_arrow_preset(ref, presets_dir=presets_dir)
-        if cached_arrows:
-            self._arrows = cached_arrows
-            self.arrow_editor.set_data(result.reference_bgr, self._arrows)
+        # If user locked zones, NEVER overwrite their calibrated 12 arrows, Decision Zones, or 4 OD Gate polygons!
+        if self.arrow_editor.is_zones_locked() and self._arrows:
+            self.arrow_editor.set_data(
+                result.reference_bgr, self._arrows, preserve_existing_gates=True
+            )
             self.preview_widget.set_arrows(self._arrows)
             self._save_session()
             self._refresh_button_states()
             self._log(
-                f"[PRESET] Đã tự động nạp {len(cached_arrows)} mũi tên đã lưu cho ảnh này."
+                "[KHÓA VÙNG] Đã giữ nguyên 12 mũi tên, Decision Zone và 4 vùng Cổng OD bạn đã chỉnh."
+            )
+            return
+
+        # Auto-load saved calibration preset (arrows + user-drawn 4 OD gates) if previously calibrated
+        presets_dir = str(get_presets_dir())
+        cached_arrows, cached_gates, cached_gate_ref = load_arrow_preset_with_gates(
+            ref, presets_dir=presets_dir
+        )
+        if cached_arrows:
+            self._arrows = cached_arrows
+            self.arrow_editor.set_data(
+                result.reference_bgr, self._arrows, preserve_existing_gates=bool(self.arrow_editor.gate_polygons())
+            )
+            if cached_gates and not self.arrow_editor.gate_polygons():
+                self.arrow_editor.set_gate_polygons(
+                    cached_gates,
+                    ref_size=cached_gate_ref if cached_gate_ref != (0, 0) else None,
+                )
+            self.preview_widget.set_arrows(self._arrows)
+            self._save_session()
+            self._refresh_button_states()
+            gate_msg = f" + {len(cached_gates)} vùng Cổng OD" if cached_gates else ""
+            self._log(
+                f"[PRESET] Đã tự động nạp {len(cached_arrows)} mũi tên{gate_msg} đã lưu cho ảnh này."
             )
             return
 
@@ -1172,7 +1207,13 @@ class KtriMainWindow(QMainWindow):
         if ref and os.path.isfile(ref) and self._arrows:
             presets_dir = str(get_presets_dir())
             try:
-                save_arrow_preset(ref, self._arrows, presets_dir=presets_dir)
+                save_arrow_preset(
+                    ref,
+                    self._arrows,
+                    presets_dir=presets_dir,
+                    gate_polygons=self.arrow_editor.gate_polygons(),
+                    gate_polygons_ref_size=self.arrow_editor.gate_polygons_ref_size(),
+                )
             except OSError:
                 pass
 
@@ -1219,6 +1260,9 @@ class KtriMainWindow(QMainWindow):
                 video_time_slots_cache=dict(self._video_slots_cache),
                 gemini_api_key=str(self._gemini_api_key or DEFAULT_GEMINI_API_KEY),
                 round2_model=str(self._round2_model or DEFAULT_ROUND2_MODEL),
+                gate_polygons=self.arrow_editor.gate_polygons(),
+                gate_polygons_ref_size=self.arrow_editor.gate_polygons_ref_size(),
+                zones_locked=self.arrow_editor.is_zones_locked(),
             )
             self._session_mgr.save(state)
         except Exception:
@@ -1330,10 +1374,18 @@ class KtriMainWindow(QMainWindow):
         if state.arrows:
             self._arrows = list(state.arrows)
             self.preview_widget.set_arrows(self._arrows)
-            if state.ref_image_path and os.path.isfile(state.ref_image_path):
-                ref_bgr = load_image_unicode(state.ref_image_path)
-                if ref_bgr is not None:
-                    self.arrow_editor.set_data(ref_bgr, self._arrows)
+            ref_bgr = (
+                load_image_unicode(state.ref_image_path)
+                if state.ref_image_path and os.path.isfile(state.ref_image_path)
+                else None
+            )
+            if ref_bgr is not None or state.gate_polygons:
+                self.arrow_editor.set_data(
+                    ref_bgr,
+                    self._arrows,
+                    gate_polygons=state.gate_polygons or None,
+                )
+        self.arrow_editor.set_zones_locked(bool(state.zones_locked))
 
         merged_events: List[VehicleCountEvent] = []
         seen_keys: Set[Tuple[str, str, int, int]] = set()
@@ -1475,6 +1527,8 @@ class KtriMainWindow(QMainWindow):
             end_frame=end_f,
             target_start_hms=target_start_hms,
             target_end_hms=target_end_hms,
+            custom_gate_polygons=self.arrow_editor.gate_polygons() or None,
+            custom_gate_ref_size=self.arrow_editor.gate_polygons_ref_size(),
         )
         self._proc_worker.preview_image_ready.connect(self._on_preview_image_ready)
         self._proc_worker.progress_updated.connect(self._on_processing_progress)
@@ -1640,6 +1694,10 @@ class KtriMainWindow(QMainWindow):
             f"{prefix} ({avg_fps:.1f} FPS)! Hợp lệ (xuất .xls): {valid_n} | "
             f"Chưa xác định (ghi chú): {len(self.unidentified_items)} | Cần duyệt nhanh: {suspect_n}."
         )
+        if self._proc_worker is not None and self._proc_worker._tracker is not None:
+            sg_summary = getattr(self._proc_worker._tracker, "last_uncertain_summary", "")
+            if sg_summary:
+                self._log(sg_summary)
         # Never block or force-popup review after a targeted slot run so user can run multiple slots freely
         if not was_cancelled and not was_targeted_slot and suspect_n > 0:
             self.open_review_dialog()

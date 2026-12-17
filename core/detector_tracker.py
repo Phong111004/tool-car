@@ -2061,6 +2061,7 @@ def stitch_occluded_tracks(
     frame_h: int = 720,
     max_gap_sec: float = 2.5,
     fps: float = 25.0,
+    gate_polygons: Optional[Dict[str, List[Tuple[float, float]]]] = None,
 ) -> List[VehicleCountEvent]:
     """Post-occlusion Track Stitching pass: merge an `Origin Gate X` track dropped mid-intersection
     with a same-class track spawning ahead within `< 2.5s` and exiting `Gate Y` into one `X -> Y` vehicle.
@@ -2069,7 +2070,11 @@ def stitch_occluded_tracks(
         return list(events)
 
     infer_arrow_od_metadata(arrows, frame_w, frame_h, overwrite=False)
-    gate_polygons = build_default_gate_polygons(arrows, frame_w, frame_h)
+    active_gate_polygons = (
+        gate_polygons
+        if gate_polygons
+        else build_default_gate_polygons(arrows, frame_w, frame_h)
+    )
     approach_zones, exit_zones = build_od_gate_zones(arrows, frame_w, frame_h)
     arrow_gates = build_arrow_gates(arrows, frame_w, frame_h)
 
@@ -2096,7 +2101,7 @@ def stitch_occluded_tracks(
             arrows,
             frame_w,
             frame_h,
-            gate_polygons=gate_polygons,
+            gate_polygons=active_gate_polygons,
             approach_zones=approach_zones,
             exit_zones=exit_zones,
         )
@@ -2123,7 +2128,7 @@ def stitch_occluded_tracks(
                 arrows,
                 frame_w,
                 frame_h,
-                gate_polygons=gate_polygons,
+                gate_polygons=active_gate_polygons,
                 approach_zones=approach_zones,
                 exit_zones=exit_zones,
             )
@@ -2153,7 +2158,7 @@ def stitch_occluded_tracks(
                 frame_height=frame_h,
                 locked_origin_gate=det_a.origin_gate,
                 arrow_gates=arrow_gates,
-                gate_polygons=gate_polygons,
+                gate_polygons=active_gate_polygons,
                 approach_zones=approach_zones,
                 exit_zones=exit_zones,
             )
@@ -2410,6 +2415,8 @@ class TrafficDetectorTracker:
         warmup_frames: int = 90,
         target_start_hms: Optional[Tuple[int, int, int]] = None,
         target_end_hms: Optional[Tuple[int, int, int]] = None,
+        custom_gate_polygons: Optional[Dict[str, List[Tuple[float, float]]]] = None,
+        custom_gate_ref_size: Optional[Tuple[int, int]] = None,
     ) -> List[VehicleCountEvent]:
         """Process an entire video or a bounded time-slot segment, counting each valid track at most once."""
         os.makedirs(crops_dir, exist_ok=True)
@@ -2468,7 +2475,26 @@ class TrafficDetectorTracker:
             )
             scale_est = PerspectiveCarScaleEstimator(frame_w, frame_h)
             infer_arrow_od_metadata(arrows, frame_w, frame_h, overwrite=False)
-            gate_polygons = build_default_gate_polygons(arrows, frame_w, frame_h)
+            using_user_gates = False
+            if custom_gate_polygons:
+                ref_gw, ref_gh = (
+                    (int(custom_gate_ref_size[0]), int(custom_gate_ref_size[1]))
+                    if custom_gate_ref_size and custom_gate_ref_size[0] > 1 and custom_gate_ref_size[1] > 1
+                    else (frame_w, frame_h)
+                )
+                sx_g = float(frame_w) / max(1, ref_gw)
+                sy_g = float(frame_h) / max(1, ref_gh)
+                gate_polygons = {
+                    str(gk): [(float(px) * sx_g, float(py) * sy_g) for px, py in gpts]
+                    for gk, gpts in custom_gate_polygons.items()
+                    if gpts and len(gpts) >= 3
+                }
+                if gate_polygons:
+                    using_user_gates = True
+                else:
+                    gate_polygons = build_default_gate_polygons(arrows, frame_w, frame_h)
+            else:
+                gate_polygons = build_default_gate_polygons(arrows, frame_w, frame_h)
             approach_zones, exit_zones = build_od_gate_zones(arrows, frame_w, frame_h)
             arrow_gates = build_arrow_gates(arrows, frame_w, frame_h)
             abs_video_path = os.path.abspath(video_path)
@@ -2999,6 +3025,7 @@ class TrafficDetectorTracker:
                                     gate_polygons=gate_polygons,
                                     approach_zones=approach_zones,
                                     exit_zones=exit_zones,
+                                    strict_od_polygons=using_user_gates,
                                 )
                                 if ev is not None:
                                     counted_track_ids.add(tid)
@@ -3042,6 +3069,7 @@ class TrafficDetectorTracker:
                             gate_polygons=gate_polygons,
                             approach_zones=approach_zones,
                             exit_zones=exit_zones,
+                            strict_od_polygons=using_user_gates,
                         )
                         if ev is not None:
                             counted_track_ids.add(tid)
@@ -3138,6 +3166,7 @@ class TrafficDetectorTracker:
                     gate_polygons=gate_polygons,
                     approach_zones=approach_zones,
                     exit_zones=exit_zones,
+                    strict_od_polygons=using_user_gates,
                 )
                 if ev is not None:
                     counted_track_ids.add(tid)
@@ -3158,6 +3187,7 @@ class TrafficDetectorTracker:
                     frame_h=frame_h,
                     max_gap_sec=2.5,
                     fps=fps,
+                    gate_polygons=gate_polygons,
                 )
                 prev_valid_cnt = sum(1 for e in events if e.routing_group == "valid")
                 # Strict Gate Spatio-Temporal Dedup (runs AFTER stitching, never flags parallel tracks)
@@ -3175,6 +3205,8 @@ class TrafficDetectorTracker:
             _, _, self.last_uncertain_summary = summarize_uncertain_reasons(
                 events, warn_rate=self.strict_gate_config.uncertain_warn_rate
             )
+            if self.last_uncertain_summary:
+                print(self.last_uncertain_summary)
 
             was_cancelled = bool(is_cancelled_cb is not None and is_cancelled_cb())
             self.last_was_cancelled = was_cancelled
@@ -3315,6 +3347,7 @@ class TrafficDetectorTracker:
         gate_polygons: Optional[Dict[str, List[Tuple[float, float]]]] = None,
         approach_zones: Optional[Dict[str, LegGateZone]] = None,
         exit_zones: Optional[Dict[str, LegGateZone]] = None,
+        strict_od_polygons: bool = True,
     ) -> Optional[VehicleCountEvent]:
         """Validate displacement, run Stage-2 classification & strict Origin-Gate OD matching.
 
@@ -3430,7 +3463,14 @@ class TrafficDetectorTracker:
             od_exit_gate=outcome.exit_gate or locked_xg,
             od_direction_id=best_dir if traj_matched else None,
             config=self.strict_gate_config,
+            strict_od_polygons=strict_od_polygons,
         )
+
+        # In OD-primary mode, if Strict Gate confirms both Origin & Exit gates and matcher cross-check passes,
+        # trust the OD decision even if legacy polyline outcome had a minor quirk.
+        if sg_dec.accepted and sg_dec.direction_id and not short_partial_track:
+            traj_matched = True
+            best_dir = sg_dec.direction_id
 
         reasons: List[str] = []
         if not class_reliable or not traj_matched or not sg_dec.accepted:
@@ -3444,12 +3484,14 @@ class TrafficDetectorTracker:
                     )
             if short_partial_track:
                 reasons.append("Mất dấu giữa ngã tư")
-            elif not traj_matched:
-                reasons.append(outcome.unmatched_reason or "Không khớp cổng ra")
-            elif not sg_dec.accepted:
-                reasons.extend(sg_dec.reasons)
+            if not sg_dec.accepted and sg_dec.reasons:
+                for r in sg_dec.reasons:
+                    if r not in reasons:
+                        reasons.append(r)
                 if sg_dec.suggested_direction:
                     best_dir = sg_dec.suggested_direction
+            elif not traj_matched:
+                reasons.append(outcome.unmatched_reason or "Không khớp cổng ra")
             needs_review = False  # Routed to Unidentified Manual Review Notes / Round-2, NOT Excel sheet
             if self.strict_gate_config.debug_save_uncertain:
                 dbg_frame = trk.best_frame_bgr if trk.best_frame_bgr is not None else trk.fallback_frame_bgr

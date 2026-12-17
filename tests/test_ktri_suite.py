@@ -3106,6 +3106,59 @@ def test_short_approach_arrows_no_gate_bloat_and_zero_wrong_accept_12_vs_8() -> 
     assert out_5.matched is True and out_5.direction_id == 5
 
 
+def test_lock_zones_preserves_custom_gates_on_scene_validation(tmp_path: Path) -> None:
+    """Verify `Khóa vùng` persists custom Gate Polygons + lock state in `session_state.json`
+    and prevents `_on_scene_validated()` from overwriting user-edited gates or arrows.
+    """
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+    from core.models import SceneValidationResult
+    from main import KtriMainWindow
+
+    app = QApplication.instance() or QApplication([])
+    ref_img = np.full((756, 1344, 3), 80, dtype=np.uint8)
+    ref_path = tmp_path / "ref.jpg"
+    cv2.imwrite(str(ref_path), ref_img)
+    vid_path = tmp_path / "clip.mp4"
+    vid_path.write_bytes(b"0")
+
+    custom_gates = {
+        "A": [(120.0, 260.0), (360.0, 250.0), (390.0, 340.0), (100.0, 350.0)],
+        "B": [(15.0, 460.0), (650.0, 440.0), (920.0, 720.0), (420.0, 740.0)],
+        "C": [(1020.0, 310.0), (1320.0, 310.0), (1320.0, 560.0), (1020.0, 560.0)],
+        "D": [(840.0, 255.0), (980.0, 255.0), (980.0, 310.0), (840.0, 310.0)],
+    }
+    arr = ArrowPolyline(1, [(332.0, 299.0), (498.0, 282.0)], 1344, 756, origin_gate="A", exit_gate="D")
+
+    win = KtriMainWindow()
+    win.edit_ref.setText(str(ref_path))
+    win.edit_video.setText(str(vid_path))
+    win._arrows = [arr]
+    win.arrow_editor.set_data(ref_img, win._arrows, gate_polygons=custom_gates)
+    win.arrow_editor.set_zones_locked(True)
+    win.save_session()
+
+    # Run Scene Validation success callback -> MUST keep exact custom_gates & locked arrows untouched!
+    res_ok = SceneValidationResult(
+        is_valid=True, match_score=0.95, min_inliers=120, min_inlier_ratio=0.75,
+        frame_details=[], reference_bgr=ref_img,
+    )
+    win._on_scene_validated(res_ok)
+    assert win.arrow_editor.is_zones_locked() is True
+    assert win.arrow_editor.gate_polygons()["D"] == custom_gates["D"]
+    assert win.arrow_editor.gate_polygons()["B"] == custom_gates["B"]
+    assert win.arrow_editor.btn_auto_od.isEnabled() is False
+
+    # Reload from session_state.json -> custom_gates & zones_locked=True restored cleanly!
+    win2 = KtriMainWindow()
+    assert win2.arrow_editor.is_zones_locked() is True
+    assert win2.arrow_editor.gate_polygons()["D"] == custom_gates["D"]
+    assert win2.arrow_editor.gate_polygons()["A"] == custom_gates["A"]
+    win2.close()
+    win.close()
+
+
+
 
 
 

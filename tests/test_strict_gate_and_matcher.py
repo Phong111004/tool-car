@@ -262,3 +262,149 @@ def test_strict_gate_dwell_seconds_debug_image_and_feature_flags(tmp_path: Path)
     rate, counts, txt = summarize_uncertain_reasons([ev_u], warn_rate=0.25)
     assert rate == 1.0 and counts["Biên độ tách hướng thấp"] == 1
     assert "CANH BAO" in txt
+
+
+def test_od_primary_user_gates_crosscheck_partial_gates_preset_and_stats(tmp_path: Path) -> None:
+    """Verify OD-primary rules:
+    1. User-drawn 4 gate polygons persist in preset & work in stitch_occluded_tracks.
+    2. Direction = (origin_gate, exit_gate) lookup when BOTH origin (dwell >= 0.15s) and exit are clear.
+    3. direction_matcher acts as cross-check -> conflict returns 'OD và quỹ đạo mâu thuẫn'.
+    4. Origin-only / Exit-only / Neither -> uncertain with exact Vietnamese reasons.
+    5. End-of-run summary includes both auto-accepted count and per-reason uncertain breakdown.
+    """
+    import cv2
+    from core.arrow_extractor import load_arrow_preset_with_gates, save_arrow_preset
+    from core.detector_tracker import stitch_occluded_tracks
+
+    templates = _make_12_templates()
+    w, h = 1920, 1080
+    user_gates = {
+        "A": [(700.0, 450.0), (820.0, 450.0), (820.0, 550.0), (700.0, 550.0)],
+        "B": [(440.0, 620.0), (560.0, 620.0), (560.0, 720.0), (440.0, 720.0)],
+        "C": [(1480.0, 700.0), (1620.0, 700.0), (1620.0, 820.0), (1480.0, 820.0)],
+        "D": [(820.0, 575.0), (960.0, 575.0), (960.0, 665.0), (820.0, 665.0)],
+    }
+
+    # 1. Save & reload user-drawn 4 gates in preset JSON
+    ref_img = tmp_path / "ref_cam.png"
+    cv2.imwrite(str(ref_img), np.zeros((108, 192, 3), dtype=np.uint8))
+    save_arrow_preset(
+        str(ref_img),
+        templates,
+        presets_dir=str(tmp_path / "presets"),
+        gate_polygons=user_gates,
+        gate_polygons_ref_size=(w, h),
+    )
+    loaded_arrows, loaded_gates, loaded_ref = load_arrow_preset_with_gates(
+        str(ref_img), presets_dir=str(tmp_path / "presets")
+    )
+    assert loaded_arrows is not None and len(loaded_arrows) == 12
+    assert set(loaded_gates.keys()) == {"A", "B", "C", "D"}
+    assert loaded_ref == (w, h)
+
+    cfg = StrictGateConfig(min_dwell_sec=0.15)
+
+    # 2. Clear Origin B (dwell 0.20s >= 0.15s) -> Exit D (maps to H5) AND matcher Top-1 == 5 -> ACCEPTED
+    traj_b_to_d = [
+        (495.0, 675.0),
+        (515.0, 665.0),
+        (540.0, 655.0),
+        (640.0, 632.0),
+        (750.0, 620.0),
+        (850.0, 615.0),
+        (890.0, 612.0),
+    ]
+    ts_ok = [0.0, 0.10, 0.20, 0.45, 0.70, 0.90, 1.10]
+    dec_ok = evaluate_strict_gate(
+        bottom_points=traj_b_to_d,
+        timestamps_sec=ts_ok,
+        templates=templates,
+        frame_w=w,
+        frame_h=h,
+        gate_polygons=loaded_gates,
+        config=cfg,
+    )
+    assert dec_ok.accepted is True
+    assert dec_ok.direction_id == 5
+    assert (dec_ok.origin_gate, dec_ok.exit_gate) == ("B", "D")
+
+    # 3. OD vs direction_matcher conflict: trajectory lies squarely on Arrow 4 (matcher Top-1 == H4),
+    #    while user-drawn Exit Gate D wraps Arrow 4's tip so OD lookup says (B -> D) = H5
+    #    -> MUST be uncertain with exact reason 'OD và quỹ đạo mâu thuẫn'!
+    conflict_gates = dict(loaded_gates)
+    conflict_gates["A"] = [(100.0, 100.0), (180.0, 100.0), (180.0, 180.0), (100.0, 180.0)]
+    conflict_gates["D"] = [(700.0, 450.0), (820.0, 450.0), (820.0, 550.0), (700.0, 550.0)]
+    traj_conflict = [
+        (491.0, 667.0),
+        (515.0, 652.0),
+        (545.0, 634.0),
+        (600.0, 602.0),
+        (660.0, 567.0),
+        (720.0, 532.0),
+        (750.0, 515.0),
+        (770.0, 505.0),
+    ]
+    ts_conf = [0.0, 0.10, 0.20, 0.40, 0.60, 0.80, 1.00, 1.20]
+    dec_conf = evaluate_strict_gate(
+        bottom_points=traj_conflict,
+        timestamps_sec=ts_conf,
+        templates=templates,
+        frame_w=w,
+        frame_h=h,
+        gate_polygons=conflict_gates,
+        config=cfg,
+    )
+    assert dec_conf.accepted is False
+    assert "OD và quỹ đạo mâu thuẫn" in dec_conf.reasons
+
+    # 4a. Origin-only (dwells in B, stops mid-intersection without touching any exit gate)
+    traj_origin_only = [(495.0, 675.0), (515.0, 665.0), (540.0, 655.0), (630.0, 635.0), (680.0, 628.0)]
+    dec_origin_only = evaluate_strict_gate(
+        bottom_points=traj_origin_only,
+        timestamps_sec=[0.0, 0.10, 0.20, 0.40, 0.60],
+        templates=templates,
+        frame_w=w,
+        frame_h=h,
+        gate_polygons=loaded_gates,
+        config=cfg,
+    )
+    assert dec_origin_only.accepted is False
+    assert "Chỉ có cổng vào — thiếu cổng ra" in dec_origin_only.reasons
+
+    # 4b. Exit-only (spawns mid-intersection outside all gates, then enters & ends inside Gate A)
+    traj_exit_only = [(620.0, 595.0), (660.0, 570.0), (720.0, 525.0), (750.0, 510.0), (775.0, 500.0)]
+    dec_exit_only = evaluate_strict_gate(
+        bottom_points=traj_exit_only,
+        timestamps_sec=[0.0, 0.15, 0.30, 0.45, 0.60],
+        templates=templates,
+        frame_w=w,
+        frame_h=h,
+        gate_polygons=loaded_gates,
+        config=cfg,
+    )
+    assert dec_exit_only.accepted is False
+    assert "Chỉ có cổng ra — thiếu cổng vào" in dec_exit_only.reasons
+
+    # 4c. Verify stitch_occluded_tracks accepts custom user gate_polygons cleanly
+    stitched_empty = stitch_occluded_tracks([], templates, w, h, gate_polygons=loaded_gates)
+    assert stitched_empty == []
+
+    # 5. End-of-run statistics report both auto-accepted count and per-reason uncertain breakdown
+    ev_valid = VehicleCountEvent(
+        1, 5, "F", 0.92, 0.25, datetime(2024, 4, 26, 7, 0, 5), "07:00~07:15", 15, (0, 0, 50, 50), [],
+        routing_group="valid",
+    )
+    ev_u1 = VehicleCountEvent(
+        2, 0, "F", 0.88, 0.05, datetime(2024, 4, 26, 7, 0, 8), "07:00~07:15", 25, (0, 0, 50, 50), [],
+        routing_group="unidentified", review_reasons=["OD và quỹ đạo mâu thuẫn"],
+    )
+    ev_u2 = VehicleCountEvent(
+        3, 0, "R", 0.86, 0.0, datetime(2024, 4, 26, 7, 0, 12), "07:00~07:15", 40, (0, 0, 50, 50), [],
+        routing_group="unidentified", review_reasons=["Chỉ có cổng vào — thiếu cổng ra"],
+    )
+    rate, counts, summary_txt = summarize_uncertain_reasons([ev_valid, ev_u1, ev_u2], warn_rate=0.25)
+    assert abs(rate - (2.0 / 3.0)) < 1e-6
+    assert counts["OD và quỹ đạo mâu thuẫn"] == 1
+    assert counts["Chỉ có cổng vào — thiếu cổng ra"] == 1
+    assert "Tự chốt: 1/3" in summary_txt
+    assert "Uncertain: 2/3" in summary_txt

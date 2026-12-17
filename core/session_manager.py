@@ -203,6 +203,9 @@ class SessionState:
     video_time_slots_cache: Dict[str, List[VideoTimeSlot]] = field(default_factory=dict)
     gemini_api_key: str = _DEFAULT_GEMINI_API_KEY
     round2_model: str = _DEFAULT_ROUND2_MODEL
+    gate_polygons: Dict[str, List[Tuple[float, float]]] = field(default_factory=dict)
+    gate_polygons_ref_size: Tuple[int, int] = (0, 0)
+    zones_locked: bool = False
 
 
 class SessionManager:
@@ -264,6 +267,18 @@ class SessionManager:
             },
             "gemini_api_key": str(state.gemini_api_key or _DEFAULT_GEMINI_API_KEY),
             "round2_model": _migrate_round2_model(state.round2_model),
+            "gate_polygons": {
+                str(k): [[float(p[0]), float(p[1])] for p in v]
+                for k, v in (state.gate_polygons or {}).items()
+                if isinstance(v, list) and len(v) >= 3
+            },
+            "gate_polygons_ref_size": [
+                int(state.gate_polygons_ref_size[0]),
+                int(state.gate_polygons_ref_size[1]),
+            ]
+            if state.gate_polygons_ref_size and len(state.gate_polygons_ref_size) == 2
+            else [0, 0],
+            "zones_locked": bool(state.zones_locked),
         }
         tmp_path = self.session_path.with_suffix(".json.tmp")
         bak_path = self.session_path.with_name(f"{self.session_path.stem}.bak.json")
@@ -381,6 +396,24 @@ class SessionManager:
                 for k, v in data.get("video_time_slots_cache", {}).items()
                 if isinstance(v, list)
             }
+            raw_gp = data.get("gate_polygons") or {}
+            gate_polygons: Dict[str, List[Tuple[float, float]]] = {}
+            if isinstance(raw_gp, dict):
+                for gk, gv in raw_gp.items():
+                    if isinstance(gv, list) and len(gv) >= 3:
+                        pts_g = [
+                            (float(p[0]), float(p[1]))
+                            for p in gv
+                            if isinstance(p, (list, tuple)) and len(p) >= 2
+                        ]
+                        if len(pts_g) >= 3:
+                            gate_polygons[str(gk)] = pts_g
+            raw_gp_sz = data.get("gate_polygons_ref_size")
+            gate_polygons_ref_size = (
+                (int(raw_gp_sz[0]), int(raw_gp_sz[1]))
+                if isinstance(raw_gp_sz, list) and len(raw_gp_sz) == 2
+                else (0, 0)
+            )
             return SessionState(
                 ref_image_path=str(data.get("ref_image_path", "")),
                 video_path=str(data.get("video_path", "")),
@@ -401,6 +434,9 @@ class SessionManager:
                 video_time_slots_cache=video_time_slots_cache,
                 gemini_api_key=str(data.get("gemini_api_key") or _DEFAULT_GEMINI_API_KEY),
                 round2_model=_migrate_round2_model(data.get("round2_model")),
+                gate_polygons=gate_polygons,
+                gate_polygons_ref_size=gate_polygons_ref_size,
+                zones_locked=bool(data.get("zones_locked", False)),
             )
         except (OSError, ValueError, KeyError, TypeError):
             return None

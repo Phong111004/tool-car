@@ -38,6 +38,7 @@ class StrictGateConfig:
 
     # Per-rule toggle flags
     enable_dwell_check: bool = True
+    require_both_od_gates: bool = True
     enable_decision_zone_check: bool = True
     enable_matcher_agreement: bool = True
     enable_cosine_filter: bool = True
@@ -164,13 +165,37 @@ def is_turning_template(
     return ang >= turn_angle_deg
 
 
+def lookup_directions_by_od(
+    origin_gate: str,
+    exit_gate: str,
+    templates: Sequence[ArrowPolyline],
+) -> List[int]:
+    """Look up all direction IDs in the 12-direction map matching `(origin_gate, exit_gate)`."""
+    og = normalize_gate_id(origin_gate)
+    xg = normalize_gate_id(exit_gate)
+    if not og or not xg:
+        return []
+    return [
+        int(a.direction_id)
+        for a in templates
+        if normalize_gate_id(a.origin_gate) == og and normalize_gate_id(a.exit_gate) == xg
+    ]
+
+
 def compute_first_last_zone_dwell(
     points: Sequence[Tuple[float, float]],
     timestamps_sec: Sequence[float],
     gate_polygons: Dict[str, List[Tuple[float, float]]],
     min_dwell_sec: float = 0.15,
 ) -> Tuple[str, str]:
-    """Compute `(first_zone, last_zone)` where bottom-center stays continuously >= `min_dwell_sec`."""
+    """Compute `(first_zone, last_zone)` using user-drawn gate polygons & bottom-center points.
+
+    - `first_zone` (origin gate) requires continuous dwell >= `min_dwell_sec` (and >= 2 samples).
+    - `last_zone` (exit gate != `first_zone`) confirms once dwell >= `min_dwell_sec` OR the track
+      stays inside `g` for >= 2 consecutive samples up to the end of the track.
+    - Distinguishes origin-only `(z, "")` from exit-only `("", z)` when only 1 gate is confirmed:
+      if the track started outside all gates and ended inside `z`, returns `("", z)`.
+    """
     if not points or not gate_polygons:
         return "", ""
     n = len(points)
@@ -187,34 +212,61 @@ def compute_first_last_zone_dwell(
                 return g
         return ""
 
-    confirmed: List[str] = []
+    # Collect contiguous runs inside each gate: (gate_id, start_idx, end_idx, dwell_dt, count)
+    runs: List[Tuple[str, int, int, float, int]] = []
     cur_g = ""
+    cur_i0 = 0
     cur_t0 = 0.0
     cur_count = 0
 
-    for pt, t_sec in zip(points, ts):
+    for idx, (pt, t_sec) in enumerate(zip(points, ts)):
         g = _gate_at(pt)
         if g:
             if g == cur_g:
                 cur_count += 1
+                runs[-1] = (g, cur_i0, idx, float(t_sec) - cur_t0, cur_count)
             else:
                 cur_g = g
+                cur_i0 = idx
                 cur_t0 = float(t_sec)
                 cur_count = 1
-            dwell_dt = float(t_sec) - cur_t0
-            # Confirm once dwell time reaches min_dwell_sec (or >=2 samples if min_dwell_sec <= 0)
-            if dwell_dt >= max(0.0, min_dwell_sec) and (cur_count >= 2 or min_dwell_sec <= 0.0):
-                if not confirmed or confirmed[-1] != g:
-                    confirmed.append(g)
+                runs.append((g, idx, idx, 0.0, 1))
         else:
             cur_g = ""
             cur_count = 0
 
+    if not runs:
+        return "", ""
+
+    req_dt = max(0.0, float(min_dwell_sec))
+    confirmed: List[Tuple[str, int, int]] = []
+    for g, i0, i1, dwell_dt, cnt in runs:
+        dwell_ok = dwell_dt >= req_dt and (cnt >= 2 or req_dt <= 0.0)
+        # Allow a clean terminal exit gate entry (>= 2 consecutive samples at end of track)
+        # once a distinct origin has already been confirmed (handles 25-30 FPS early exit finalization).
+        terminal_exit_ok = (
+            bool(confirmed)
+            and g != confirmed[0][0]
+            and cnt >= 2
+            and i1 >= n - 2
+        )
+        if dwell_ok or terminal_exit_ok:
+            if not confirmed or confirmed[-1][0] != g:
+                confirmed.append((g, i0, i1))
+            else:
+                confirmed[-1] = (g, confirmed[-1][1], i1)
+
     if not confirmed:
         return "", ""
-    first_z = confirmed[0]
-    last_z = confirmed[-1] if len(confirmed) >= 2 and confirmed[-1] != first_z else ""
-    return first_z, last_z
+
+    if len(confirmed) >= 2 and confirmed[-1][0] != confirmed[0][0]:
+        return confirmed[0][0], confirmed[-1][0]
+
+    # Single confirmed gate: distinguish exit-only (spawned outside gates, ended inside gate) vs origin-only
+    only_g, i0, i1 = confirmed[0]
+    if i0 > 0 and i1 >= n - 2 and i0 >= max(1, n // 3):
+        return "", only_g
+    return only_g, ""
 
 
 def evaluate_strict_gate(
@@ -228,12 +280,17 @@ def evaluate_strict_gate(
     od_exit_gate: str = "",
     od_direction_id: Optional[int] = None,
     config: Optional[StrictGateConfig] = None,
+    strict_od_polygons: bool = True,
 ) -> StrictGateDecision:
     """Evaluate all enabled Strict Gate rules on a finalized track trajectory.
 
-    Returns `StrictGateDecision(accepted=True, direction_id=...)` ONLY when every enabled
-    rule succeeds; otherwise returns `accepted=False` with explicit Vietnamese reasons and
-    `candidate_scores` for Round-2 Review.
+    OD-Primary Rule:
+    1. Determine `(origin_gate, exit_gate)` from user-drawn `gate_polygons` with dwell time.
+    2. Require BOTH clear `origin_gate` (sufficient dwell) AND clear `exit_gate` -> look up
+       direction from the 12-direction `(origin_gate, exit_gate)` map.
+    3. Partial gates (only origin OR only exit) -> `"uncertain"` with explicit Vietnamese reason.
+    4. `direction_matcher` acts as a cross-check: if OD direction differs from matcher's Top-1,
+       route to `"uncertain"` with reason `"OD và quỹ đạo mâu thuẫn"`.
     """
     cfg = config or StrictGateConfig()
     if len(bottom_points) < 2 or not templates:
@@ -247,18 +304,23 @@ def evaluate_strict_gate(
     by_id: Dict[int, ArrowPolyline] = {int(a.direction_id): a for a in templates}
     origin_g = normalize_gate_id(od_origin_gate)
     exit_g = normalize_gate_id(od_exit_gate)
+    has_user_gates = bool(gate_polygons)
 
-    # Rule A1: First Zone -> Last Zone dwell time in SECONDS (FPS-independent)
-    if cfg.enable_dwell_check and gate_polygons:
+    # Rule A1: First Zone -> Last Zone dwell time in SECONDS (FPS-independent) using user-drawn gates
+    if cfg.enable_dwell_check and has_user_gates:
         fz, lz = compute_first_last_zone_dwell(
-            bottom_points, timestamps_sec, gate_polygons, min_dwell_sec=cfg.min_dwell_sec
+            bottom_points, timestamps_sec, gate_polygons or {}, min_dwell_sec=cfg.min_dwell_sec
         )
-        if fz:
+        if strict_od_polygons:
             origin_g = fz
-        if lz:
             exit_g = lz
+        else:
+            if fz:
+                origin_g = fz
+            if lz:
+                exit_g = lz
 
-    # Scope candidate templates strictly to origin_g if known (shared-origin group)
+    # Scope candidate templates to origin_g if known (for direction_matcher cross-check)
     if origin_g:
         scoped_ids = [
             int(a.direction_id) for a in templates if normalize_gate_id(a.origin_gate) == origin_g
@@ -275,9 +337,45 @@ def evaluate_strict_gate(
         allowed_direction_ids=scoped_ids if scoped_ids else None,
     )
 
-    cand_dir = match_res.top1_id or od_direction_id
-    cand_arr = by_id.get(int(cand_dir)) if cand_dir is not None else None
     reasons: List[str] = []
+
+    # Rule A0: OD-Primary Gate Check (require BOTH origin_gate and exit_gate when user gates are active
+    # or when caller did not supply a legacy gate-less od_direction_id)
+    enforce_od_pair = cfg.require_both_od_gates and (
+        has_user_gates or bool(exit_g) or (od_direction_id is None)
+    )
+    od_lookup_dir: Optional[int] = None
+
+    if enforce_od_pair:
+        if origin_g and not exit_g:
+            reasons.append("Chỉ có cổng vào — thiếu cổng ra")
+        elif exit_g and not origin_g:
+            reasons.append("Chỉ có cổng ra — thiếu cổng vào")
+        elif not origin_g and not exit_g:
+            reasons.append("Thiếu cả cổng vào và cổng ra")
+        else:
+            od_cands = lookup_directions_by_od(origin_g, exit_g, templates)
+            if len(od_cands) == 1:
+                od_lookup_dir = od_cands[0]
+            elif len(od_cands) > 1:
+                # Multiple lanes share the exact same (origin_gate, exit_gate) -> disambiguate via matcher
+                sub_match = match_direction_weighted(
+                    raw_bottom_points=bottom_points,
+                    templates=templates,
+                    frame_w=frame_w,
+                    frame_h=frame_h,
+                    config=cfg.matcher,
+                    allowed_direction_ids=od_cands,
+                )
+                if sub_match.direction_id is not None:
+                    od_lookup_dir = sub_match.direction_id
+                else:
+                    reasons.append(sub_match.reason or "Không đủ độ tách giữa các hướng chung cặp cổng OD")
+            else:
+                reasons.append(f"Cặp cổng OD ({origin_g}->{exit_g}) không có trong bảng 12 hướng")
+
+    cand_dir = od_lookup_dir or match_res.top1_id or od_direction_id
+    cand_arr = by_id.get(int(cand_dir)) if cand_dir is not None else None
 
     # Rule C: Entry zone from template start + Minimum trajectory length = min_len_ratio * template_len
     if cfg.enable_min_length_check and cand_arr is not None:
@@ -286,7 +384,7 @@ def evaluate_strict_gate(
         min_req_len = max(20.0, cfg.min_len_ratio * tpl_len)
         if trk_len < min_req_len:
             reasons.append("Quỹ đạo cụt / sinh giữa đường")
-        elif not origin_g:
+        elif not origin_g and not enforce_od_pair:
             # No dwell-confirmed origin gate -> verify start lies near candidate template's entry tail
             tpl_pts = cand_arr.scaled_points(frame_w, frame_h).astype(np.float64)
             start_pt = np.asarray(bottom_points[0], dtype=np.float64)
@@ -295,15 +393,18 @@ def evaluate_strict_gate(
             if d_start > max_entry_d:
                 reasons.append("Quỹ đạo cụt / sinh giữa đường")
 
-    # Rule A2: Direction matcher margin & distance gate
+    # Rule A2: Direction matcher cross-check
     if cfg.enable_matcher_agreement:
-        if match_res.direction_id is None:
-            reasons.append(match_res.reason or "Không đủ độ tách giữa các hướng ứng viên")
-        elif od_direction_id is not None and od_direction_id > 0 and match_res.direction_id != od_direction_id:
-            # For shared-origin directions, direction_matcher is primary; flag conflict for review
-            reasons.append(
-                f"Xung đột hướng OD (H{od_direction_id}) và mẫu quỹ đạo (H{match_res.direction_id})"
-            )
+        if od_lookup_dir is not None:
+            # OD-primary mode: direction_matcher acts strictly as a cross-check against OD direction
+            if match_res.top1_id is not None and int(match_res.top1_id) != int(od_lookup_dir):
+                reasons.append("OD và quỹ đạo mâu thuẫn")
+        elif not enforce_od_pair:
+            # Legacy fallback when gate_polygons is not provided
+            if match_res.direction_id is None:
+                reasons.append(match_res.reason or "Không đủ độ tách giữa các hướng ứng viên")
+            elif od_direction_id is not None and od_direction_id > 0 and match_res.direction_id != od_direction_id:
+                reasons.append("OD và quỹ đạo mâu thuẫn")
 
     # Rule A3: Decision Zone check (fallback cleanly when preset has no decision_zone)
     if cfg.enable_decision_zone_check and cand_arr is not None:
@@ -317,9 +418,9 @@ def evaluate_strict_gate(
         and cand_arr is not None
         and len(scoped_ids) >= 2
         and not is_turning_template(cand_arr, frame_w, frame_h, cfg.turn_arrow_angle_deg)
+        and od_lookup_dir is None
     ):
         smoothed = smooth_bottom_points(bottom_points, window=cfg.matcher.smooth_window)
-        # Evaluate on the later half (post-split) if track is long enough, else full chord
         start_idx = len(smoothed) // 3 if len(smoothed) >= 6 else 0
         tv = smoothed[-1] - smoothed[start_idx]
         tpl_pts = cand_arr.scaled_points(frame_w, frame_h).astype(np.float64)
@@ -334,7 +435,6 @@ def evaluate_strict_gate(
                 )
 
     if reasons:
-        # Deduplicate reasons preserving order
         uniq_reasons = list(dict.fromkeys(reasons))
         return StrictGateDecision(
             accepted=False,
@@ -347,7 +447,11 @@ def evaluate_strict_gate(
             exit_gate=exit_g,
         )
 
-    final_dir = match_res.direction_id if match_res.direction_id is not None else od_direction_id
+    final_dir = (
+        od_lookup_dir
+        if od_lookup_dir is not None
+        else (match_res.direction_id if match_res.direction_id is not None else od_direction_id)
+    )
     if final_dir is None or final_dir <= 0:
         return StrictGateDecision(
             accepted=False,
@@ -469,8 +573,9 @@ def summarize_uncertain_reasons(
     events: Sequence[VehicleCountEvent],
     warn_rate: float = 0.25,
 ) -> Tuple[float, Counter, str]:
-    """Return `(uncertain_rate, reason_counter, formatted_summary)` for review volume monitoring."""
+    """Return `(uncertain_rate, reason_counter, formatted_summary)` with auto-accepted & per-reason breakdown."""
     motor = [e for e in events if not e.deleted and e.routing_group != "excluded"]
+    valid = [e for e in motor if e.routing_group == "valid"]
     unid = [e for e in motor if e.routing_group == "unidentified"]
     rate = (len(unid) / len(motor)) if motor else 0.0
     counts: Counter = Counter()
@@ -478,7 +583,7 @@ def summarize_uncertain_reasons(
         for r in (ev.review_reasons or ["Không rõ lý do"]):
             counts[str(r)] += 1
     lines = [
-        f"[STRICT GATE] Uncertain: {len(unid)}/{len(motor)} ({rate:.1%})"
+        f"[STRICT GATE] Tự chốt: {len(valid)}/{len(motor)} | Uncertain: {len(unid)}/{len(motor)} ({rate:.1%})"
     ]
     for r, c in counts.most_common():
         lines.append(f"  - {c:4d} | {r}")

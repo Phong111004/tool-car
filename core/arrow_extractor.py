@@ -1130,12 +1130,14 @@ def save_arrow_preset(
     ref_image_path: str,
     arrows: Sequence[ArrowPolyline],
     presets_dir: str = "presets",
+    gate_polygons: Optional[Dict[str, List[Tuple[float, float]]]] = None,
+    gate_polygons_ref_size: Optional[Tuple[int, int]] = None,
 ) -> str:
-    """Save verified 12-arrow polylines and IDs to `presets/<image_hash>.json`."""
+    """Save verified 12-arrow polylines, IDs, and optional 4 user-drawn OD gate polygons to `presets/<image_hash>.json`."""
     img_hash = compute_image_hash(ref_image_path)
     os.makedirs(presets_dir, exist_ok=True)
     out_path = os.path.join(presets_dir, f"{img_hash}.json")
-    payload = {
+    payload: Dict[str, object] = {
         "image_hash": img_hash,
         "arrows": [
             {
@@ -1154,22 +1156,33 @@ def save_arrow_preset(
             for a in arrows
         ],
     }
+    if gate_polygons:
+        payload["gate_polygons"] = {
+            str(g): [[float(x), float(y)] for x, y in pts]
+            for g, pts in gate_polygons.items()
+            if pts and len(pts) >= 3
+        }
+        if gate_polygons_ref_size and len(gate_polygons_ref_size) == 2:
+            payload["gate_polygons_ref_size"] = [
+                int(gate_polygons_ref_size[0]),
+                int(gate_polygons_ref_size[1]),
+            ]
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
     return out_path
 
 
-def load_arrow_preset(
+def load_arrow_preset_with_gates(
     ref_image_path: str,
     presets_dir: str = "presets",
-) -> Optional[List[ArrowPolyline]]:
-    """Auto-load saved 12-arrow polylines for `ref_image_path` if preset exists."""
+) -> Tuple[Optional[List[ArrowPolyline]], Dict[str, List[Tuple[float, float]]], Tuple[int, int]]:
+    """Auto-load saved 12-arrow polylines AND user-drawn OD gate polygons for `ref_image_path`."""
     if not os.path.isfile(ref_image_path):
-        return None
+        return None, {}, (0, 0)
     img_hash = compute_image_hash(ref_image_path)
     preset_path = os.path.join(presets_dir, f"{img_hash}.json")
     if not os.path.isfile(preset_path):
-        return None
+        return None, {}, (0, 0)
     try:
         with open(preset_path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -1199,6 +1212,31 @@ def load_arrow_preset(
                     ],
                 )
             )
-        return loaded if loaded else None
+        raw_gates = data.get("gate_polygons") or {}
+        gates: Dict[str, List[Tuple[float, float]]] = {}
+        if isinstance(raw_gates, dict):
+            for g, pts in raw_gates.items():
+                if isinstance(pts, list) and len(pts) >= 3:
+                    gates[str(g)] = [
+                        (float(p[0]), float(p[1]))
+                        for p in pts
+                        if isinstance(p, (list, tuple)) and len(p) >= 2
+                    ]
+        raw_ref = data.get("gate_polygons_ref_size") or [0, 0]
+        ref_size = (
+            (int(raw_ref[0]), int(raw_ref[1]))
+            if isinstance(raw_ref, (list, tuple)) and len(raw_ref) == 2
+            else (0, 0)
+        )
+        return (loaded if loaded else None), gates, ref_size
     except (OSError, ValueError, KeyError, TypeError):
-        return None
+        return None, {}, (0, 0)
+
+
+def load_arrow_preset(
+    ref_image_path: str,
+    presets_dir: str = "presets",
+) -> Optional[List[ArrowPolyline]]:
+    """Auto-load saved 12-arrow polylines for `ref_image_path` if preset exists."""
+    arrows, _, _ = load_arrow_preset_with_gates(ref_image_path, presets_dir=presets_dir)
+    return arrows

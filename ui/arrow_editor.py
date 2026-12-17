@@ -103,11 +103,26 @@ class _ArrowCanvas(QWidget):
         self._dragging_gate_vertex: Optional[Tuple[str, int]] = None
         self._gate_polygons: Dict[str, List[Tuple[float, float]]] = {}
         self._show_gates: bool = True
+        self._zones_locked: bool = False
         self._row_highlight_active: bool = False
         self._display_rect = QRectF()
 
     def gate_polygons(self) -> Dict[str, List[Tuple[float, float]]]:
         return {k: list(v) for k, v in self._gate_polygons.items()}
+
+    def gate_polygons_ref_size(self) -> Tuple[int, int]:
+        return (int(self._img_w), int(self._img_h))
+
+    def set_zones_locked(self, locked: bool) -> None:
+        self._zones_locked = bool(locked)
+        if self._zones_locked:
+            self._dragging_gate_vertex = None
+            self._dragging_handle = None
+            self.cancel_redraw()
+        self.update()
+
+    def is_zones_locked(self) -> bool:
+        return self._zones_locked
 
     def set_show_gates(self, visible: bool) -> None:
         self._show_gates = bool(visible)
@@ -126,7 +141,10 @@ class _ArrowCanvas(QWidget):
         self,
         image_bgr: Optional[np.ndarray],
         arrows: List[ArrowPolyline],
+        gate_polygons: Optional[Dict[str, List[Tuple[float, float]]]] = None,
+        preserve_existing_gates: bool = False,
     ) -> None:
+        prev_w, prev_h = self._img_w, self._img_h
         if image_bgr is not None:
             self._pixmap = bgr_to_qpixmap(image_bgr)
             self._img_h, self._img_w = image_bgr.shape[:2]
@@ -138,11 +156,22 @@ class _ArrowCanvas(QWidget):
         self._selected_idx = 0 if arrows else -1
         self._redraw_mode = False
         self._adding_new_arrow = False
+        self._drawing_decision_zone = False
         self._redraw_points = []
         self._dragging_handle = None
         self._dragging_gate_vertex = None
         self._row_highlight_active = False
-        if self._img_w > 1 and self._img_h > 1:
+        if gate_polygons:
+            self._gate_polygons = {k: list(v) for k, v in gate_polygons.items() if len(v) >= 3}
+        elif (preserve_existing_gates or self._zones_locked) and self._gate_polygons:
+            if prev_w > 1 and prev_h > 1 and (prev_w != self._img_w or prev_h != self._img_h):
+                sx = self._img_w / float(prev_w)
+                sy = self._img_h / float(prev_h)
+                self._gate_polygons = {
+                    k: [(px * sx, py * sy) for px, py in v]
+                    for k, v in self._gate_polygons.items()
+                }
+        elif self._img_w > 1 and self._img_h > 1:
             self._gate_polygons = build_default_gate_polygons(arrows, self._img_w, self._img_h)
         else:
             self._gate_polygons = {}
@@ -578,7 +607,12 @@ class _ArrowCanvas(QWidget):
             return
 
         # 0. Check draggable corner vertices of Gate Polygons (A, B, C, D)
-        if event.button() == Qt.MouseButton.LeftButton and self._show_gates and self._gate_polygons:
+        if (
+            not self._zones_locked
+            and event.button() == Qt.MouseButton.LeftButton
+            and self._show_gates
+            and self._gate_polygons
+        ):
             for gid in INTERSECTION_GATES:
                 poly = self._gate_polygons.get(gid)
                 if not poly:
@@ -591,7 +625,8 @@ class _ArrowCanvas(QWidget):
 
         # 1. Check draggable control handles of currently selected arrow
         if (
-            event.button() == Qt.MouseButton.LeftButton
+            not self._zones_locked
+            and event.button() == Qt.MouseButton.LeftButton
             and 0 <= self._selected_idx < len(self._arrows)
         ):
             sel_arrow = self._arrows[self._selected_idx]
@@ -781,6 +816,7 @@ class ArrowEditorWidget(QWidget):
     """Full Arrow Verification & Scene Match Status panel."""
 
     arrows_changed = pyqtSignal(list)
+    zones_changed = pyqtSignal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -846,11 +882,24 @@ class ArrowEditorWidget(QWidget):
         self.btn_auto_od = QPushButton("Tự động gán lại từ 12 mũi tên")
         self.btn_auto_od.setToolTip("Tính lại Cổng Vào / Cổng Ra (A,B,C,D) theo vị trí các vùng cổng hiện tại")
         self.btn_auto_od.setStyleSheet(
-            "background-color: #0284C7; color: white; font-weight: bold; padding: 3px 8px; font-size: 11px;"
+            "QPushButton { background-color: #0284C7; color: white; font-weight: bold; padding: 3px 8px; font-size: 11px; border-radius: 4px; }"
+            "QPushButton:disabled { background-color: #374151; color: #9CA3AF; }"
         )
         self.btn_auto_od.clicked.connect(self._auto_reassign_od_gates)
         gate_ctrl.addWidget(self.btn_auto_od)
         map_layout.addLayout(gate_ctrl)
+
+        self.btn_lock_zones = QPushButton("🔓 Khóa vùng (Giữ nguyên khi khớp cảnh)")
+        self.btn_lock_zones.setCheckable(True)
+        self.btn_lock_zones.setToolTip(
+            "Khi bật, bấm '1. Kiểm tra Khớp Cảnh' sẽ KHÔNG ghi đè lại 4 vùng Cổng OD, 12 mũi tên và Decision Zone bạn đã chỉnh"
+        )
+        self.btn_lock_zones.setStyleSheet(
+            "QPushButton { background-color: #334155; color: #E2E8F0; font-weight: bold; padding: 4px 8px; font-size: 11px; border-radius: 4px; }"
+            "QPushButton:checked { background-color: #B45309; color: #FEF3C7; border: 1px solid #F59E0B; }"
+        )
+        self.btn_lock_zones.toggled.connect(self._on_lock_zones_toggled)
+        map_layout.addWidget(self.btn_lock_zones)
 
         self.od_table = QTableWidget(0, 4)
         self.od_table.setHorizontalHeaderLabels(["ID", "Cổng Vào", "Cổng Ra", "Làn"])
@@ -978,9 +1027,16 @@ class ArrowEditorWidget(QWidget):
         self,
         ref_image_bgr: Optional[np.ndarray],
         arrows: List[ArrowPolyline],
+        gate_polygons: Optional[Dict[str, List[Tuple[float, float]]]] = None,
+        preserve_existing_gates: bool = False,
     ) -> None:
         self._arrows = arrows
-        self.canvas.set_image_and_arrows(ref_image_bgr, self._arrows)
+        self.canvas.set_image_and_arrows(
+            ref_image_bgr,
+            self._arrows,
+            gate_polygons=gate_polygons,
+            preserve_existing_gates=preserve_existing_gates,
+        )
         if arrows:
             h, w = ref_image_bgr.shape[:2] if ref_image_bgr is not None else (720, 1280)
             infer_arrow_od_metadata(
@@ -988,6 +1044,38 @@ class ArrowEditorWidget(QWidget):
             )
         self._refresh_od_table()
         self._update_arrow_summary()
+
+    def is_zones_locked(self) -> bool:
+        return bool(self.btn_lock_zones.isChecked())
+
+    def set_zones_locked(self, locked: bool) -> None:
+        self.btn_lock_zones.setChecked(bool(locked))
+
+    def gate_polygons(self) -> Dict[str, List[Tuple[float, float]]]:
+        return self.canvas.gate_polygons()
+
+    def gate_polygons_ref_size(self) -> Tuple[int, int]:
+        return self.canvas.gate_polygons_ref_size()
+
+    def _on_lock_zones_toggled(self, locked: bool) -> None:
+        self.canvas.set_zones_locked(locked)
+        self.btn_lock_zones.setText(
+            "🔒 Đã khóa vùng (AI không ghi đè khi khớp cảnh)"
+            if locked
+            else "🔓 Khóa vùng (Giữ nguyên khi khớp cảnh)"
+        )
+        for btn in (
+            self.btn_auto_od,
+            self.btn_swap,
+            self.btn_reverse,
+            self.btn_redraw,
+            self.btn_add,
+            self.btn_draw_dz,
+            self.btn_clear_dz,
+            self.btn_delete,
+        ):
+            btn.setEnabled(not locked)
+        self.zones_changed.emit()
 
     def _auto_reassign_od_gates(self) -> None:
         if not self._arrows:
